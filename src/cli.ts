@@ -9,7 +9,9 @@ import { buildCodexInvocation, detectCodexSupportsNoDaemon } from "./adapters/co
 import { buildDshInvocation } from "./adapters/dsh.js";
 import { buildOpenCodeInvocation } from "./adapters/opencode.js";
 import { resolveBinaryOnPath, runDoctor } from "./commands/doctor.js";
+import { runModels } from "./commands/models.js";
 import { runSetup } from "./commands/setup.js";
+import { loadUserConfig, runConfigCommand } from "./config.js";
 import {
   assertSupportedPlatform,
   hasIgnoredNonAihubFallbackKey,
@@ -46,11 +48,13 @@ const HELP_TEXT = `aihub v${CLI_VERSION} — BeLive AI Hub launcher for Claude C
 Usage:
   aihub setup    [--open] [--clear]
   aihub doctor   [--base-url <origin>] [--smoke]
-  aihub claude   [--base-url <origin>] [--model <id>] [<claude args...>]
+  aihub models   [<search>] [--base-url <origin>] [--json]
+  aihub config   [show | init [--force] | set <harness>.model <id> | set <harness>.effort <level> | unset <key>]
+  aihub claude   [--base-url <origin>] [--model <id>] [--effort low|medium|high|max] [<claude args...>]
   aihub codex    [--base-url <origin>] [--model <id>] [--effort low|medium|high|xhigh] [<codex args...>]
   aihub dsh      [--base-url <origin>] [--model <id>] [--effort <level>] [<dsh args...>]
   aihub opencode [--base-url <origin>] [--model <id>] [<opencode args...>]
-  aihub agy      [--base-url <origin>] [--model <id>] [<agy args...>]   (experimental, requires agy >= 1.5)
+  aihub agy      [--base-url <origin>] [--model <id>] [--effort low|medium|high|xhigh] [<agy args...>]   (experimental, requires agy >= 1.5)
 
 Credentials & environment:
   1. BELIVE_TOKENHUB_API_KEY   Primary env var (recommended for CI/scripts; avoids clashing with Tencent TokenHub's TOKENHUB_API_KEY)
@@ -65,7 +69,7 @@ Notes & boundaries:
   - 'aihub codex' uses an isolated static CODEX_HOME (~/.aihub/codex/<env>) and does not read ~/.codex.
   - 'aihub dsh' uses an isolated DSH_HOME (~/.aihub/dsh/<env>) with cordis.patch.yml and unsets DEEPSEEK_API_KEY so web-search plugins never leak keys.
   - 'aihub opencode' injects runtime OPENCODE_CONFIG_CONTENT without modifying opencode.json or ~/.config/opencode.
-  - 'aihub agy' (experimental, requires agy >= 1.5) shares ~/.gemini/antigravity-cli using session-only 'agy --settings'. AI Hub serves Gemini 4 Argon, Carbon, Hydrogen, and 3.8/3.7/3.6 Flash (not Neon).
+  - 'aihub agy' (experimental, requires agy >= 1.5) shares ~/.gemini/antigravity-cli using session-only 'agy --settings'. AI Hub serves Gemini 4 Argon, Carbon, Hydrogen, Neon, and 3.8/3.7/3.6 Flash.
 `;
 
 export interface RunCliDeps {
@@ -81,11 +85,24 @@ export interface RunCliDeps {
 }
 
 interface ParsedCommandLine {
-  command: "help" | "version" | "setup" | "doctor" | "claude" | "codex" | "agy" | "dsh" | "opencode";
+  command:
+    | "help"
+    | "version"
+    | "setup"
+    | "doctor"
+    | "models"
+    | "config"
+    | "claude"
+    | "codex"
+    | "agy"
+    | "dsh"
+    | "opencode";
   env?: string;
   baseUrl?: string;
   model?: string;
   effort?: string;
+  query?: string;
+  json: boolean;
   openBrowser: boolean;
   clear: boolean;
   smoke: boolean;
@@ -109,6 +126,8 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
   let baseUrl: string | undefined;
   let model: string | undefined;
   let effort: string | undefined;
+  let query: string | undefined;
+  let json = false;
   let openBrowser = false;
   let clear = false;
   let smoke = false;
@@ -120,10 +139,10 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
 
     if (!command) {
       if (arg === "--help" || arg === "-h" || arg === "help") {
-        return { command: "help", openBrowser, clear, smoke, forwardedArgs: [] };
+        return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
       }
       if (arg === "--version" || arg === "-v" || arg === "version") {
-        return { command: "version", openBrowser, clear, smoke, forwardedArgs: [] };
+        return { command: "version", json, openBrowser, clear, smoke, forwardedArgs: [] };
       }
       if (arg === "--env" || arg.startsWith("--env=")) {
         [env, i] = takeFlagValue(argv, i, "--env");
@@ -136,6 +155,8 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
       if (
         arg === "setup" ||
         arg === "doctor" ||
+        arg === "models" ||
+        arg === "config" ||
         arg === "claude" ||
         arg === "codex" ||
         arg === "agy" ||
@@ -171,7 +192,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         continue;
       }
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", openBrowser, clear, smoke, forwardedArgs: [] };
+        return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
       }
       throw new Error(`Unknown flag "${arg}" for 'aihub setup'.`);
     }
@@ -190,14 +211,48 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         continue;
       }
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", openBrowser, clear, smoke, forwardedArgs: [] };
+        return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
       }
       throw new Error(`Unknown flag "${arg}" for 'aihub doctor'.`);
     }
 
-    // Launcher commands (claude, codex, agy): consume wrapper flags only before forwarded args start
+    if (command === "models") {
+      if (arg === "--env" || arg.startsWith("--env=")) {
+        [env, i] = takeFlagValue(argv, i, "--env");
+        continue;
+      }
+      if (arg === "--base-url" || arg.startsWith("--base-url=")) {
+        [baseUrl, i] = takeFlagValue(argv, i, "--base-url");
+        continue;
+      }
+      if (arg === "--json") {
+        json = true;
+        continue;
+      }
+      if (arg === "--help" || arg === "-h") {
+        return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
+      }
+      if (arg.startsWith("-")) {
+        throw new Error(`Unknown flag "${arg}" for 'aihub models'.`);
+      }
+      if (query !== undefined) {
+        throw new Error(`Unexpected extra argument "${arg}" for 'aihub models'.`);
+      }
+      query = arg;
+      continue;
+    }
+
+    if (command === "config") {
+      if (arg === "--help" || arg === "-h") {
+        return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
+      }
+      forwardedArgs.push(...argv.slice(i));
+      break;
+    }
+
+    // Launcher commands (claude, codex, dsh, opencode, agy): consume wrapper flags only before forwarded args start
     if (arg === "--help" || arg === "-h") {
-      return { command: "help", openBrowser, clear, smoke, forwardedArgs: [] };
+      return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
     }
     if (arg === "--env" || arg.startsWith("--env=")) {
       [env, i] = takeFlagValue(argv, i, "--env");
@@ -212,7 +267,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
       continue;
     }
     if (
-      (command === "codex" || command === "dsh") &&
+      (command === "claude" || command === "codex" || command === "dsh" || command === "agy") &&
       (arg === "--effort" || arg.startsWith("--effort="))
     ) {
       [effort, i] = takeFlagValue(argv, i, "--effort");
@@ -230,6 +285,8 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
     baseUrl,
     model,
     effort,
+    query,
+    json,
     openBrowser,
     clear,
     smoke,
@@ -299,7 +356,28 @@ export async function runCli(argv: readonly string[], deps: RunCliDeps = {}): Pr
       });
     }
 
-    // Launcher command: claude, codex, or agy
+    if (parsed.command === "models") {
+      return await runModels({
+        target,
+        query: parsed.query,
+        json: parsed.json,
+        writeOut: writeStdout,
+      });
+    }
+
+    if (parsed.command === "config") {
+      return runConfigCommand({
+        aihubHome,
+        args: parsed.forwardedArgs,
+        writeOut: writeStdout,
+      });
+    }
+
+    // Launcher command: claude, codex, dsh, opencode, or agy
+    const userConfig = loadUserConfig(aihubHome);
+    const savedDefaults = userConfig.defaults[parsed.command];
+    const effectiveModel = parsed.model ?? savedDefaults?.model;
+    const effectiveEffort = parsed.effort ?? savedDefaults?.effort;
     const resolvedCred = resolveApiKey(aihubHome, target, env);
     if (!resolvedCred) {
       const ignoredNote = hasIgnoredNonAihubFallbackKey(env)
@@ -336,7 +414,8 @@ export async function runCli(argv: readonly string[], deps: RunCliDeps = {}): Pr
       const inv = buildClaudeInvocation({
         target,
         apiKey: resolvedCred.key,
-        model: parsed.model,
+        model: effectiveModel,
+        effort: effectiveEffort,
         parentEnv: env,
         cwd,
         homeDir,
@@ -353,8 +432,8 @@ export async function runCli(argv: readonly string[], deps: RunCliDeps = {}): Pr
         aihubHome,
         target,
         apiKey: resolvedCred.key,
-        model: parsed.model,
-        effort: parsed.effort,
+        model: effectiveModel,
+        effort: effectiveEffort,
         supportsNoDaemon,
         parentEnv: env,
         forwardedArgs: parsed.forwardedArgs,
@@ -366,7 +445,7 @@ export async function runCli(argv: readonly string[], deps: RunCliDeps = {}): Pr
       const inv = buildOpenCodeInvocation({
         target,
         apiKey: resolvedCred.key,
-        model: parsed.model,
+        model: effectiveModel,
         parentEnv: env,
         forwardedArgs: parsed.forwardedArgs,
       });
@@ -378,8 +457,8 @@ export async function runCli(argv: readonly string[], deps: RunCliDeps = {}): Pr
         aihubHome,
         target,
         apiKey: resolvedCred.key,
-        model: parsed.model,
-        effort: parsed.effort,
+        model: effectiveModel,
+        effort: effectiveEffort,
         parentEnv: env,
         forwardedArgs: parsed.forwardedArgs,
       });
@@ -425,7 +504,8 @@ export async function runCli(argv: readonly string[], deps: RunCliDeps = {}): Pr
       cwd,
       target,
       apiKey: resolvedCred.key,
-      model: parsed.model,
+      model: effectiveModel,
+      effort: effectiveEffort,
       installedVersion: agySupport.version,
       parentEnv: env,
       forwardedArgs: parsed.forwardedArgs,

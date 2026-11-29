@@ -427,6 +427,7 @@ export interface BuildClaudeInvocationOptions {
   target: TargetEnv;
   apiKey: string;
   model?: string;
+  effort?: string;
   parentEnv?: NodeJS.ProcessEnv;
   cwd?: string;
   homeDir?: string;
@@ -491,24 +492,30 @@ export function buildClaudeInvocation(opts: BuildClaudeInvocationOptions): Claud
   env.ANTHROPIC_DEFAULT_HAIKU_MODEL = roles.haiku;
   env.ANTHROPIC_DEFAULT_FABLE_MODEL = roles.fable;
   env.CLAUDE_CODE_SUBAGENT_MODEL = roles.subagent;
+  const explicitEffort = opts.effort?.trim();
+  if (explicitEffort) {
+    env.CLAUDE_CODE_EFFORT_LEVEL = explicitEffort;
+  }
 
-  const nonSecretSettingsOverride = {
-    env: {
-      ANTHROPIC_BASE_URL: baseUrl,
-      ANTHROPIC_API_KEY: "",
-      ANTHROPIC_CUSTOM_HEADERS: "",
-      ANTHROPIC_MODEL: "",
-      ANTHROPIC_SMALL_FAST_MODEL: "",
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-      CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
-      CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
-      ANTHROPIC_DEFAULT_OPUS_MODEL: roles.opus,
-      ANTHROPIC_DEFAULT_SONNET_MODEL: roles.sonnet,
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: roles.haiku,
-      ANTHROPIC_DEFAULT_FABLE_MODEL: roles.fable,
-      CLAUDE_CODE_SUBAGENT_MODEL: roles.subagent,
-    },
+  const settingsEnv: Record<string, string> = {
+    ANTHROPIC_BASE_URL: baseUrl,
+    ANTHROPIC_API_KEY: "",
+    ANTHROPIC_CUSTOM_HEADERS: "",
+    ANTHROPIC_MODEL: "",
+    ANTHROPIC_SMALL_FAST_MODEL: "",
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
+    CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
+    ANTHROPIC_DEFAULT_OPUS_MODEL: roles.opus,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: roles.sonnet,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: roles.haiku,
+    ANTHROPIC_DEFAULT_FABLE_MODEL: roles.fable,
+    CLAUDE_CODE_SUBAGENT_MODEL: roles.subagent,
   };
+  if (explicitEffort) {
+    settingsEnv.CLAUDE_CODE_EFFORT_LEVEL = explicitEffort;
+  }
+  const nonSecretSettingsOverride = { env: settingsEnv };
 
   const args: string[] = [];
   if (!callerPassedSettingsFlag) {

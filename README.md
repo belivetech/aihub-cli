@@ -58,11 +58,13 @@ npm install -g belive-aihub
 ```text
 aihub setup    [--open] [--clear]
 aihub doctor   [--base-url <origin>] [--smoke]
-aihub claude   [--base-url <origin>] [--model <id>] [<claude args...>]
+aihub models   [<search>] [--base-url <origin>] [--json]
+aihub config   [show | init [--force] | set <harness>.model <id> | set <harness>.effort <level> | unset <key>]
+aihub claude   [--base-url <origin>] [--model <id>] [--effort low|medium|high|max] [<claude args...>]
 aihub codex    [--base-url <origin>] [--model <id>] [--effort low|medium|high|xhigh] [<codex args...>]
 aihub dsh      [--base-url <origin>] [--model <id>] [--effort <level>] [<dsh args...>]
 aihub opencode [--base-url <origin>] [--model <id>] [<opencode args...>]
-aihub agy      [--base-url <origin>] [--model <id>] [<agy args...>]   (experimental, requires agy >= 1.5)
+aihub agy      [--base-url <origin>] [--model <id>] [--effort low|medium|high|xhigh] [<agy args...>]   (experimental, requires agy >= 1.5)
 ```
 
 You can also set `AIHUB_BASE_URL` in the environment to override the gateway origin (overridden by `--base-url`).
@@ -75,7 +77,7 @@ You can also set `AIHUB_BASE_URL` in the environment to override the gateway ori
 | `aihub codex` | Static per-env `CODEX_HOME=~/.aihub/codex/<env>` + `-m` / `-c` launch flags | **No** — does not read `~/.codex` | Concurrent-safe across sessions with different `--model` / `--effort` flags. Pass ad-hoc Codex config via `-c key=value`. |
 | `aihub dsh` | Static per-env `DSH_HOME=~/.aihub/dsh/<env>` (`cordis.patch.yml`) + per-launch `0600` `--patch` override for `--model`/`--effort` | **No** — does not read `~/.deepseek-harness` | Defaults to `dsh tui` (pass `headless`, `web`, or `--profile <name>` to pick another profile). Unsets `DEEPSEEK_API_KEY` so `dsh-web-search-deepseek` never leaks keys to `api.deepseek.com`. |
 | `aihub opencode` | Runtime `OPENCODE_CONFIG_CONTENT` JSON override referencing `{env:BELIVE_TOKENHUB_API_KEY}` | **Yes** — preserves `~/.config/opencode` and project `opencode.json` without editing them | Routes `tokenhub/<author/slug>` through `@ai-sdk/openai-compatible` over `/api/v1/chat/completions`; never writes raw keys to disk or config JSON. |
-| `aihub agy` *(experimental)* | Session `--settings '{"modelProvider":"gemini","customModelsConfig":{}}'` on real `HOME` (requires `agy >= 1.5`, merged with any caller `--settings`) | **Yes** — shares `~/.gemini/antigravity-cli` (settings, key bindings, history) | Experimental; requires `agy >= 1.5.0`. Session `--settings` is never persisted; file-sourced `--settings` uses a private per-launch `0600` file removed at child exit. AI Hub serves Gemini 4 Argon, Carbon, Hydrogen, and 3.8/3.7/3.6 Flash (not Neon). |
+| `aihub agy` *(experimental)* | Session `--settings '{"modelProvider":"gemini","customModelsConfig":{}}'` on real `HOME` (requires `agy >= 1.5`, merged with any caller `--settings`) | **Yes** — shares `~/.gemini/antigravity-cli` (settings, key bindings, history) | Experimental; requires `agy >= 1.5.0`. Session `--settings` is never persisted; file-sourced `--settings` uses a private per-launch `0600` file removed at child exit. AI Hub serves Gemini 4 Argon, Carbon, Hydrogen, Neon, and 3.8/3.7/3.6 Flash. |
 
 - **Child environment boundary:** Wrapped harnesses inherit the resolved key in their process environment (`ANTHROPIC_AUTH_TOKEN`, `BELIVE_TOKENHUB_API_KEY`, `GEMINI_API_KEY`), so shell commands or local MCP servers run by the agent can read it. Always use a dedicated workspace key with a spend cap.
 - **Custom `--base-url` / `AIHUB_BASE_URL`:** Stored keys in `~/.aihub/credentials.json` are never sent to a custom gateway origin; export `BELIVE_TOKENHUB_API_KEY` when targeting a non-default origin.
