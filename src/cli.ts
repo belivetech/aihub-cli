@@ -11,6 +11,7 @@ import { buildOpenCodeInvocation } from "./adapters/opencode.js";
 import { resolveBinaryOnPath, runDoctor } from "./commands/doctor.js";
 import { runModels } from "./commands/models.js";
 import { runSetup } from "./commands/setup.js";
+import { runUpdate } from "./commands/update.js";
 import { loadUserConfig, runConfigCommand } from "./config.js";
 import {
   assertSupportedPlatform,
@@ -50,6 +51,7 @@ Usage:
   aihub doctor   [--base-url <origin>] [--smoke]
   aihub models   [<search>] [--base-url <origin>] [--json]
   aihub config   [show | init [--force] | set <harness>.model <id> | set <harness>.effort <level> | unset <key>]
+  aihub update   [--check]
   aihub claude   [--base-url <origin>] [--model <id>] [--effort low|medium|high|max] [<claude args...>]
   aihub codex    [--base-url <origin>] [--model <id>] [--effort low|medium|high|xhigh] [<codex args...>]
   aihub dsh      [--base-url <origin>] [--model <id>] [--effort <level>] [<dsh args...>]
@@ -92,6 +94,7 @@ interface ParsedCommandLine {
     | "doctor"
     | "models"
     | "config"
+    | "update"
     | "claude"
     | "codex"
     | "agy"
@@ -106,6 +109,7 @@ interface ParsedCommandLine {
   openBrowser: boolean;
   clear: boolean;
   smoke: boolean;
+  checkOnly: boolean;
   forwardedArgs: string[];
 }
 
@@ -131,6 +135,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
   let openBrowser = false;
   let clear = false;
   let smoke = false;
+  let checkOnly = false;
   let command: ParsedCommandLine["command"] | undefined;
   const forwardedArgs: string[] = [];
 
@@ -139,10 +144,10 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
 
     if (!command) {
       if (arg === "--help" || arg === "-h" || arg === "help") {
-        return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
+        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       if (arg === "--version" || arg === "-v" || arg === "version") {
-        return { command: "version", json, openBrowser, clear, smoke, forwardedArgs: [] };
+        return { command: "version", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       if (arg === "--env" || arg.startsWith("--env=")) {
         [env, i] = takeFlagValue(argv, i, "--env");
@@ -157,6 +162,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         arg === "doctor" ||
         arg === "models" ||
         arg === "config" ||
+        arg === "update" ||
         arg === "claude" ||
         arg === "codex" ||
         arg === "agy" ||
@@ -192,7 +198,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         continue;
       }
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
+        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       throw new Error(`Unknown flag "${arg}" for 'aihub setup'.`);
     }
@@ -211,7 +217,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         continue;
       }
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
+        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       throw new Error(`Unknown flag "${arg}" for 'aihub doctor'.`);
     }
@@ -230,7 +236,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         continue;
       }
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
+        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       if (arg.startsWith("-")) {
         throw new Error(`Unknown flag "${arg}" for 'aihub models'.`);
@@ -244,15 +250,26 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
 
     if (command === "config") {
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
+        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       forwardedArgs.push(...argv.slice(i));
       break;
     }
 
+    if (command === "update") {
+      if (arg === "--check") {
+        checkOnly = true;
+        continue;
+      }
+      if (arg === "--help" || arg === "-h") {
+        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
+      }
+      throw new Error(`Unknown flag "${arg}" for 'aihub update'.`);
+    }
+
     // Launcher commands (claude, codex, dsh, opencode, agy): consume wrapper flags only before forwarded args start
     if (arg === "--help" || arg === "-h") {
-      return { command: "help", json, openBrowser, clear, smoke, forwardedArgs: [] };
+      return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
     }
     if (arg === "--env" || arg.startsWith("--env=")) {
       [env, i] = takeFlagValue(argv, i, "--env");
@@ -290,6 +307,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
     openBrowser,
     clear,
     smoke,
+    checkOnly,
     forwardedArgs,
   };
 }
@@ -323,6 +341,16 @@ export async function runCli(argv: readonly string[], deps: RunCliDeps = {}): Pr
     if (parsed.command === "version") {
       writeStdout(`${CLI_VERSION}\n`);
       return 0;
+    }
+
+    if (parsed.command === "update") {
+      return await runUpdate({
+        currentVersion: CLI_VERSION,
+        checkOnly: parsed.checkOnly,
+        env,
+        writeOut: writeStdout,
+        writeErr: writeStderr,
+      });
     }
 
     assertSupportedPlatform(platform);
