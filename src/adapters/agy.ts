@@ -60,6 +60,7 @@ export interface BuildAgyInvocationOptions {
   target: TargetEnv;
   apiKey: string;
   model?: string;
+  effort?: string;
   installedVersion?: string;
   parentEnv?: NodeJS.ProcessEnv;
   forwardedArgs: readonly string[];
@@ -431,11 +432,16 @@ export function buildAgyInvocation(opts: BuildAgyInvocationOptions): AgyInvocati
   }
 
   const explicitModel = opts.model?.trim();
-  const defaultArgonModel = callerHasEffort ? AGY_DEFAULT_BASE_MODEL : AGY_DEFAULT_CLIENT_MODEL;
+  const explicitEffort = opts.effort?.trim();
+  const hasEffectiveEffort = callerHasEffort || Boolean(explicitEffort);
+  const defaultArgonModel = hasEffectiveEffort ? AGY_DEFAULT_BASE_MODEL : AGY_DEFAULT_CLIENT_MODEL;
   if (explicitModel) {
     args.push("--model", explicitModel === AGY_DEFAULT_WIRE_MODEL ? defaultArgonModel : explicitModel);
   } else if (!callerHasModel && !callerSetModelInSettings && !callerHasHelpOrVersion && !isSubcommand) {
     args.push("--model", defaultArgonModel);
+  }
+  if (explicitEffort && !callerHasEffort && !callerHasHelpOrVersion && !isSubcommand) {
+    args.push("--effort", explicitEffort);
   }
   args.push(...remainingArgs);
 

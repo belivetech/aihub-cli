@@ -105,10 +105,12 @@ describe("aihub CLI end-to-end with stub harnesses", () => {
     const helpText = out.join("");
     expect(helpText).toContain("aihub setup");
     expect(helpText).toContain("aihub doctor");
+    expect(helpText).toContain("aihub models");
+    expect(helpText).toContain("aihub config");
     expect(helpText).toContain("aihub claude");
     expect(helpText).toContain("aihub codex");
     expect(helpText).toContain("aihub agy");
-    expect(helpText).not.toMatch(/aihub agy[^\n]*--effort/);
+    expect(helpText).toMatch(/aihub agy[^\n]*--effort/);
     expect(helpText).toContain("~/.gemini/antigravity-cli");
     expect(helpText).toContain("agy >= 1.5");
     expect(helpText).not.toMatch(/overlay|agy-home/i);
