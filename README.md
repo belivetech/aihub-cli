@@ -15,10 +15,17 @@ Documentation: <https://aihub.belive.sg/docs/cli>
   - `opencode` (`npm install -g opencode-ai`)
   - `agy` (`>= 1.5.0` required for `aihub agy`, experimental)
 
-## Install
+## Install & update
 
 ```bash
 npm install -g belive-aihub
+```
+
+This installs both `aihub` and its alias `belive-aihub`. To check for or install updates later:
+
+```bash
+aihub update          # or: belive-aihub update
+aihub update --check  # check npm without installing
 ```
 
 ## Quickstart
