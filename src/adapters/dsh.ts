@@ -21,7 +21,7 @@ export interface BuildDshInvocationOptions {
   model?: string;
   effort?: string;
   parentEnv?: NodeJS.ProcessEnv;
-  forwardedArgs: readonly string[];
+  forwardedArgs?: readonly string[];
 }
 
 export interface DshInvocation {
@@ -256,7 +256,7 @@ export function buildDshInvocation(opts: BuildDshInvocationOptions): DshInvocati
   };
 
   return {
-    args: buildDshArgs(opts.forwardedArgs, patchPath),
+    args: buildDshArgs(opts.forwardedArgs ?? [], patchPath),
     env,
     dshHome,
     patchPath,

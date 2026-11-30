@@ -63,7 +63,7 @@ export interface BuildAgyInvocationOptions {
   effort?: string;
   installedVersion?: string;
   parentEnv?: NodeJS.ProcessEnv;
-  forwardedArgs: readonly string[];
+  forwardedArgs?: readonly string[];
 }
 
 export interface AgyInvocation {
@@ -354,16 +354,17 @@ export function buildAgyInvocation(opts: BuildAgyInvocationOptions): AgyInvocati
   let callerHasEffort = false;
   let callerHasHelpOrVersion = false;
 
-  for (let i = 0; i < opts.forwardedArgs.length; i++) {
-    const arg = opts.forwardedArgs[i]!;
+  const forwardedArgs = opts.forwardedArgs ?? [];
+  for (let i = 0; i < forwardedArgs.length; i++) {
+    const arg = forwardedArgs[i]!;
     if (arg === "--") {
-      remainingArgs.push(...opts.forwardedArgs.slice(i));
+      remainingArgs.push(...forwardedArgs.slice(i));
       break;
     }
     if (arg === "--settings" || arg.startsWith("--settings=")) {
       let rawVal: string;
       if (arg === "--settings") {
-        const next = opts.forwardedArgs[i + 1];
+        const next = forwardedArgs[i + 1];
         if (next === undefined) {
           throw new Error("Flag --settings requires a JSON object or file path.");
         }
@@ -383,8 +384,8 @@ export function buildAgyInvocation(opts: BuildAgyInvocationOptions): AgyInvocati
       callerHasHelpOrVersion = true;
     }
     remainingArgs.push(arg);
-    if (AGY_VALUE_TAKING_FLAGS.has(arg) && i + 1 < opts.forwardedArgs.length) {
-      remainingArgs.push(opts.forwardedArgs[++i]!);
+    if (AGY_VALUE_TAKING_FLAGS.has(arg) && i + 1 < forwardedArgs.length) {
+      remainingArgs.push(forwardedArgs[++i]!);
     }
   }
 

@@ -433,7 +433,7 @@ export interface BuildClaudeInvocationOptions {
   homeDir?: string;
   platform?: NodeJS.Platform;
   managedDirOverride?: string;
-  forwardedArgs: readonly string[];
+  forwardedArgs?: readonly string[];
 }
 
 export interface ClaudeInvocation {
@@ -443,8 +443,9 @@ export interface ClaudeInvocation {
 }
 
 export function buildClaudeInvocation(opts: BuildClaudeInvocationOptions): ClaudeInvocation {
-  const callerPassedSettingsFlag = hasFlagInArgs(opts.forwardedArgs, ["--settings"]);
-  const callerPassedModelFlag = hasFlagInArgs(opts.forwardedArgs, ["--model"]);
+  const forwardedArgs = opts.forwardedArgs ?? [];
+  const callerPassedSettingsFlag = hasFlagInArgs(forwardedArgs, ["--settings"]);
+  const callerPassedModelFlag = hasFlagInArgs(forwardedArgs, ["--model"]);
 
   const diag = inspectClaudeSettings({
     cwd: opts.cwd,
@@ -452,7 +453,7 @@ export function buildClaudeInvocation(opts: BuildClaudeInvocationOptions): Claud
     parentEnv: opts.parentEnv,
     platform: opts.platform,
     managedDirOverride: opts.managedDirOverride,
-    forwardedArgs: opts.forwardedArgs,
+    forwardedArgs,
     callerPassedSettingsFlag,
   });
 
@@ -524,7 +525,7 @@ export function buildClaudeInvocation(opts: BuildClaudeInvocationOptions): Claud
   if (!callerPassedModelFlag) {
     args.push("--model", roles.sessionModel);
   }
-  args.push(...opts.forwardedArgs);
+  args.push(...forwardedArgs);
 
   return {
     args,

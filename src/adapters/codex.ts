@@ -15,7 +15,7 @@ export interface BuildCodexInvocationOptions {
   effort?: string;
   supportsNoDaemon?: boolean;
   parentEnv?: NodeJS.ProcessEnv;
-  forwardedArgs: readonly string[];
+  forwardedArgs?: readonly string[];
 }
 
 export function detectCodexSupportsNoDaemon(binPath: string, env: NodeJS.ProcessEnv): boolean {
@@ -170,17 +170,18 @@ export function buildCodexInvocation(opts: BuildCodexInvocationOptions): CodexIn
   env.CODEX_HOME = codexHome;
   env.BELIVE_TOKENHUB_API_KEY = opts.apiKey;
 
+  const forwardedArgs = opts.forwardedArgs ?? [];
   const args: string[] = [];
-  if ((opts.supportsNoDaemon ?? true) && !callerHasNoDaemon(opts.forwardedArgs)) {
+  if ((opts.supportsNoDaemon ?? true) && !callerHasNoDaemon(forwardedArgs)) {
     args.push("--no-daemon");
   }
-  if (!callerHasModelArg(opts.forwardedArgs)) {
+  if (!callerHasModelArg(forwardedArgs)) {
     args.push("-m", model);
   }
-  if (!callerHasEffortArg(opts.forwardedArgs)) {
+  if (!callerHasEffortArg(forwardedArgs)) {
     args.push("-c", `model_reasoning_effort="${effort}"`);
   }
-  args.push(...opts.forwardedArgs);
+  args.push(...forwardedArgs);
 
   return { args, env, codexHome };
 }

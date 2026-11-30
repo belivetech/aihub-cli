@@ -585,7 +585,16 @@ function isExecutedDirectly(): boolean {
   }
 }
 
+function handleBrokenPipe(err: NodeJS.ErrnoException): void {
+  if (err.code === "EPIPE") {
+    process.exit(0);
+  }
+  throw err;
+}
+
 if (isExecutedDirectly()) {
+  process.stdout.on("error", handleBrokenPipe);
+  process.stderr.on("error", handleBrokenPipe);
   runCli(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;
