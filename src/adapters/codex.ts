@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { TargetEnv } from "../credentials.js";
 
-export const CODEX_DEFAULT_MODEL = "openai/gpt-6.1-sol";
+export const CODEX_DEFAULT_MODEL = "openai/gpt-6.2-sol";
 export const CODEX_DEFAULT_EFFORT = "low";
 const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
 
@@ -147,6 +147,20 @@ function callerHasEffortArg(args: readonly string[]): boolean {
   return false;
 }
 
+function callerHasGuardianArg(args: readonly string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") break;
+    if (arg.startsWith("-c=") || arg.startsWith("--config=")) {
+      if (arg.includes("guardian_approval")) return true;
+    }
+    if ((arg === "-c" || arg === "--config") && (args[i + 1] ?? "").includes("guardian_approval")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function callerHasNoDaemon(args: readonly string[]): boolean {
   for (const arg of args) {
     if (arg === "--") break;
@@ -180,6 +194,9 @@ export function buildCodexInvocation(opts: BuildCodexInvocationOptions): CodexIn
   }
   if (!callerHasEffortArg(forwardedArgs)) {
     args.push("-c", `model_reasoning_effort="${effort}"`);
+  }
+  if (!callerHasGuardianArg(forwardedArgs)) {
+    args.push("-c", "features.guardian_approval=false");
   }
   args.push(...forwardedArgs);
 

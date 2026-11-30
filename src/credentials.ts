@@ -44,7 +44,7 @@ export const DEFAULT_CATALOGUE_MODELS = [
   "anthropic/claude-sonnet-5-5",
   "anthropic/claude-haiku-5-5",
   "anthropic/claude-fable-5-2",
-  "openai/gpt-6.1-sol",
+  "openai/gpt-6.2-sol",
   "google/gemini-4-argon",
 ] as const;
 
