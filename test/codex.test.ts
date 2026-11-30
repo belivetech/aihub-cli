@@ -54,9 +54,11 @@ describe("codex adapter", () => {
     expect(inv.args).toEqual([
       "--no-daemon",
       "-m",
-      "openai/gpt-6.1-sol",
+      "openai/gpt-6.2-sol",
       "-c",
       'model_reasoning_effort="low"',
+      "-c",
+      "features.guardian_approval=false",
       "exec",
       "say hi",
     ]);
@@ -126,11 +128,23 @@ describe("codex adapter", () => {
     });
     expect(passthrough.args).toEqual([
       "--no-daemon",
+      "-c",
+      "features.guardian_approval=false",
       "-m",
       "openai/custom",
       "-c",
       'model_reasoning_effort="high"',
     ]);
+
+    const withGuardian = buildCodexInvocation({
+      aihubHome,
+      target,
+      apiKey: "sk-tokenhub-1",
+      parentEnv: {},
+      forwardedArgs: ["-c", "features.guardian_approval=true", "exec", "task"],
+    });
+    expect(withGuardian.args).not.toContain("features.guardian_approval=false");
+    expect(withGuardian.args).toContain("features.guardian_approval=true");
 
     // Older Codex (e.g. 0.144.1) without --no-daemon omits that flag cleanly (issue #6 finding 2)
     const olderCodex = buildCodexInvocation({
@@ -143,9 +157,11 @@ describe("codex adapter", () => {
     });
     expect(olderCodex.args).toEqual([
       "-m",
-      "openai/gpt-6.1-sol",
+      "openai/gpt-6.2-sol",
       "-c",
       'model_reasoning_effort="low"',
+      "-c",
+      "features.guardian_approval=false",
       "exec",
       "task",
     ]);

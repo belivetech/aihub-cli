@@ -21,7 +21,7 @@ const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
 const BUILTIN_DISPLAY_DEFAULTS: Record<ConfigHarnessName, { model: string; effort: string }> = {
   claude: { model: "tiered (opus-5-5 / sonnet-5-5 / haiku-5-5 / fable-5-2)", effort: "(claude default)" },
-  codex: { model: "openai/gpt-6.1-sol", effort: "low" },
+  codex: { model: "openai/gpt-6.2-sol", effort: "low" },
   dsh: { model: "qwen/qwen3.8-flash", effort: "high" },
   opencode: { model: "deepseek/deepseek-v4-pro", effort: "-" },
   agy: { model: "gemini-4-argon-medium", effort: "medium" },
@@ -45,7 +45,7 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
       // "effort": "high"
     },
     "codex": {
-      // "model": "openai/gpt-6.1-sol",
+      // "model": "openai/gpt-6.2-sol",
       // "effort": "low"
     },
     "dsh": {

@@ -59,7 +59,7 @@ async function startTestGateway(opts?: {
         return;
       }
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ models: [{ slug: "openai/gpt-6.1-sol" }] }));
+      res.end(JSON.stringify({ models: [{ slug: "openai/gpt-6.2-sol" }] }));
       return;
     }
 
@@ -144,7 +144,7 @@ describe("aihub doctor", () => {
     const secret = "sk-tokenhub-doctor-secret-888";
     const gw = await startTestGateway({
       retiringModel: {
-        id: "openai/gpt-6.1-sol",
+        id: "openai/gpt-6.2-sol",
         retiring_on: "2026-12-31",
         replacement: "openai/gpt-6.3-sol",
       },
@@ -190,7 +190,7 @@ describe("aihub doctor", () => {
     const respReq = posts.find((r) => r.url === "/api/v1/responses")!;
     expect(respReq.headers.authorization).toBe(`Bearer ${secret}`);
     expect(JSON.parse(respReq.body)).toMatchObject({
-      model: "openai/gpt-6.1-sol",
+      model: "openai/gpt-6.2-sol",
       max_output_tokens: 16,
       reasoning: { effort: "low" },
     });
