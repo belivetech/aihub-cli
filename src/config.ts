@@ -27,7 +27,7 @@ const BUILTIN_DISPLAY_DEFAULTS: Record<ConfigHarnessName, { model: string; effor
   agy: { model: "gemini-4-argon-medium", effort: "medium" },
 };
 
-export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihub/config.json)
+export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihub/config.jsonc)
 // Uncomment any line to override the built-in default, or run:
 //   aihub config set <harness>.model <author/slug>
 //   aihub config set <harness>.effort <level>
@@ -63,8 +63,24 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
 }
 `;
 
-export function configFilePath(aihubHome: string): string {
+export function defaultConfigFilePath(aihubHome: string): string {
+  return path.join(aihubHome, "config.jsonc");
+}
+
+export function legacyConfigFilePath(aihubHome: string): string {
   return path.join(aihubHome, "config.json");
+}
+
+/**
+ * Resolves the active config file path: prefers `config.jsonc`, falls back to legacy
+ * `config.json` when only `config.json` exists, and defaults to `config.jsonc` otherwise.
+ */
+export function configFilePath(aihubHome: string): string {
+  const jsonc = defaultConfigFilePath(aihubHome);
+  if (fs.existsSync(jsonc)) return jsonc;
+  const legacy = legacyConfigFilePath(aihubHome);
+  if (fs.existsSync(legacy)) return legacy;
+  return jsonc;
 }
 
 /** Strips // and /* *\/ comments plus trailing commas outside double-quoted strings (JSONC). */
@@ -194,10 +210,10 @@ export function loadUserConfig(aihubHome: string): UserConfig {
   return { defaults };
 }
 
-function writeRawConfigAtomically(aihubHome: string, content: string): string {
+function writeRawConfigAtomically(aihubHome: string, content: string, targetPath?: string): string {
   fs.mkdirSync(aihubHome, { recursive: true, mode: 0o700 });
   fs.chmodSync(aihubHome, 0o700);
-  const filePath = configFilePath(aihubHome);
+  const filePath = targetPath ?? configFilePath(aihubHome);
   const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
   fs.chmodSync(tmpPath, 0o600);
@@ -207,11 +223,11 @@ function writeRawConfigAtomically(aihubHome: string, content: string): string {
 }
 
 export function initUserConfigFile(aihubHome: string, force = false): { path: string; created: boolean } {
-  const filePath = configFilePath(aihubHome);
+  const filePath = defaultConfigFilePath(aihubHome);
   if (!force && fs.existsSync(filePath)) {
     return { path: filePath, created: false };
   }
-  writeRawConfigAtomically(aihubHome, COMMENTED_CONFIG_TEMPLATE);
+  writeRawConfigAtomically(aihubHome, COMMENTED_CONFIG_TEMPLATE, filePath);
   return { path: filePath, created: true };
 }
 
@@ -275,7 +291,7 @@ export function runConfigCommand(opts: RunConfigOptions): number {
           : saved.model
         : BUILTIN_DISPLAY_DEFAULTS[h].model;
       const effort = saved?.effort ?? BUILTIN_DISPLAY_DEFAULTS[h].effort;
-      const source = saved?.model || saved?.effort ? "config.json" : "built-in";
+      const source = saved?.model || saved?.effort ? path.basename(filePath) : "built-in";
       return { harness: h, model, effort, source };
     });
 
