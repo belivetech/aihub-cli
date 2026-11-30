@@ -49,7 +49,7 @@ describe("aihub config & JSONC", () => {
     });
   });
 
-  it("initializes a commented 0600 config.json with tiered claude notes and parses uncommented edits", async () => {
+  it("initializes a commented 0600 config.jsonc with tiered claude notes and parses uncommented edits", async () => {
     const aihubHome = path.join(makeTempDir(), ".aihub");
     const out: string[] = [];
     expect(
@@ -60,6 +60,7 @@ describe("aihub config & JSONC", () => {
     ).toBe(0);
 
     const cfgPath = configFilePath(aihubHome);
+    expect(cfgPath.endsWith("config.jsonc")).toBe(true);
     expect(fs.statSync(cfgPath).mode & 0o777).toBe(0o600);
     const content = fs.readFileSync(cfgPath, "utf8");
     expect(content).toContain("Built-in default is tiered:");
@@ -78,6 +79,32 @@ describe("aihub config & JSONC", () => {
         claude: { effort: "high" },
         agy: { effort: "high" },
       },
+    });
+  });
+
+  it("falls back to legacy config.json when config.jsonc is absent and prefers config.jsonc when both exist", () => {
+    const aihubHome = path.join(makeTempDir(), ".aihub");
+    fs.mkdirSync(aihubHome, { recursive: true, mode: 0o700 });
+    const legacyPath = path.join(aihubHome, "config.json");
+    fs.writeFileSync(
+      legacyPath,
+      '// legacy jsonc\n{ "defaults": { "opencode": { "model": "qwen/qwen3.8-flash" } } }\n',
+      { mode: 0o600 },
+    );
+    expect(configFilePath(aihubHome)).toBe(legacyPath);
+    expect(loadUserConfig(aihubHome)).toEqual({
+      defaults: { opencode: { model: "qwen/qwen3.8-flash" } },
+    });
+
+    const jsoncPath = path.join(aihubHome, "config.jsonc");
+    fs.writeFileSync(
+      jsoncPath,
+      '// preferred jsonc\n{ "defaults": { "opencode": { "model": "qwen/qwen3.8-max" } } }\n',
+      { mode: 0o600 },
+    );
+    expect(configFilePath(aihubHome)).toBe(jsoncPath);
+    expect(loadUserConfig(aihubHome)).toEqual({
+      defaults: { opencode: { model: "qwen/qwen3.8-max" } },
     });
   });
 
