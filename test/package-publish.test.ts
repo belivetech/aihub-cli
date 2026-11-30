@@ -26,7 +26,7 @@ describe("public npm package readiness", () => {
   it("pins unscoped belive-aihub metadata, public registry config, and provenance-compatible repository URL", () => {
     const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     expect(pkg.name).toBe("belive-aihub");
-    expect(pkg.version).toBe("0.5.2");
+    expect(pkg.version).toBe("0.5.3");
     expect(pkg.private).toBeUndefined();
     expect(pkg.dependencies).toBeUndefined();
     expect(pkg.bin).toEqual({
@@ -93,10 +93,10 @@ describe("public npm package readiness", () => {
   });
 
   it("verifies exact v<package.json version> tag alignment", () => {
-    expect(() => verifyReleaseTag("v0.5.2", "0.5.2")).not.toThrow();
-    expect(() => verifyReleaseTag("0.5.2", "0.5.2")).toThrow(/must equal v0\.5\.2/);
-    expect(() => verifyReleaseTag("v0.5.3", "0.5.2")).toThrow(/must equal v0\.5\.2/);
-    expect(() => verifyReleaseTag("", "0.5.2")).toThrow(/must equal v0\.5\.2/);
+    expect(() => verifyReleaseTag("v0.5.3", "0.5.3")).not.toThrow();
+    expect(() => verifyReleaseTag("0.5.3", "0.5.3")).toThrow(/must equal v0\.5\.3/);
+    expect(() => verifyReleaseTag("v0.5.4", "0.5.3")).toThrow(/must equal v0\.5\.3/);
+    expect(() => verifyReleaseTag("", "0.5.3")).toThrow(/must equal v0\.5\.3/);
   });
 
   it("ships a GitHub Actions npm publish workflow with OIDC provenance and tag verification", () => {

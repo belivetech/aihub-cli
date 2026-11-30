@@ -16,7 +16,7 @@ export interface BuildOpenCodeInvocationOptions {
   apiKey: string;
   model?: string;
   parentEnv?: NodeJS.ProcessEnv;
-  forwardedArgs: readonly string[];
+  forwardedArgs?: readonly string[];
 }
 
 export interface OpenCodeInvocation {
@@ -86,7 +86,7 @@ export function buildOpenCodeInvocation(opts: BuildOpenCodeInvocationOptions): O
   env.OPENCODE_CONFIG_CONTENT = JSON.stringify(mergedConfig);
 
   return {
-    args: [...opts.forwardedArgs],
+    args: [...(opts.forwardedArgs ?? [])],
     env,
     modelRef,
   };
