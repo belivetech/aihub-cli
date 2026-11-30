@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -29,6 +29,9 @@ afterEach(() => {
 
 describe("QA S4 regressions (AIHUB-CLI-1 & AIHUB-CLI-2)", () => {
   it("AIHUB-CLI-1: exits cleanly without an unhandled EPIPE stack trace when stdout closes early", async () => {
+    if (!fs.existsSync(cliDistPath)) {
+      execFileSync("npm", ["run", "build"], { cwd: repoRoot, stdio: "ignore" });
+    }
     const stderrChunks: string[] = [];
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       const child = spawn(process.execPath, [cliDistPath, "--help"], {
