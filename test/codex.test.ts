@@ -229,4 +229,42 @@ describe("codex adapter", () => {
     expect(fs.readFileSync(configPath, "utf8")).toBe(upgraded);
     expect(fs.statSync(configPath).mtimeMs).toBe(mtimeAfterUpgrade);
   });
+
+  it("preserves user top-level permission settings (approval_policy, sandbox_mode) across launches", () => {
+    const aihubHome = path.join(makeTempDir(), ".aihub");
+    const target = resolveTargetEnv({ env: "prod" }, {});
+    const codexDir = path.join(aihubHome, "codex", "prod");
+    fs.mkdirSync(codexDir, { recursive: true, mode: 0o700 });
+    const configPath = path.join(codexDir, "config.toml");
+
+    fs.writeFileSync(
+      configPath,
+      [
+        'model_provider = "tokenhub"',
+        'web_search = "disabled"',
+        'model = "stale-model"',
+        'model_reasoning_effort = "high"',
+        'approval_policy = "never"',
+        'sandbox_mode = "danger-full-access"',
+        "",
+        "[model_providers.tokenhub]",
+        'name = "AI Hub"',
+      ].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+
+    buildCodexInvocation({
+      aihubHome,
+      target,
+      apiKey: "sk-tokenhub-perms-1",
+      parentEnv: {},
+      forwardedArgs: [],
+    });
+
+    const rendered = fs.readFileSync(configPath, "utf8");
+    expect(rendered).toContain('approval_policy = "never"');
+    expect(rendered).toContain('sandbox_mode = "danger-full-access"');
+    expect(rendered).not.toMatch(/^model\s*=/m);
+    expect(rendered).not.toMatch(/^model_reasoning_effort\s*=/m);
+  });
 });

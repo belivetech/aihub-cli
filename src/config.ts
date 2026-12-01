@@ -35,11 +35,7 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
 {
   "defaults": {
     "claude": {
-      // Built-in default is tiered:
-      //   opus:   anthropic/claude-opus-5-5
-      //   sonnet: anthropic/claude-sonnet-5-5
-      //   haiku:  anthropic/claude-haiku-5-5
-      //   fable:  anthropic/claude-fable-5-2
+      // Built-in tiers: opus-5-5 / sonnet-5-5 / haiku-5-5 / fable-5-2.
       // Uncomment "model" to pin all roles to one model:
       // "model": "anthropic/claude-sonnet-5-5",
       // "effort": "high"
