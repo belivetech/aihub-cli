@@ -63,7 +63,7 @@ describe("aihub config & JSONC", () => {
     expect(cfgPath.endsWith("config.jsonc")).toBe(true);
     expect(fs.statSync(cfgPath).mode & 0o777).toBe(0o600);
     const content = fs.readFileSync(cfgPath, "utf8");
-    expect(content).toContain("Built-in default is tiered:");
+    expect(content).toContain("Built-in tiers: opus-5-5 / sonnet-5-5 / haiku-5-5 / fable-5-2.");
     expect(loadUserConfig(aihubHome)).toEqual({ defaults: {} });
 
     // Second init without --force does not overwrite

@@ -91,8 +91,36 @@ function extractPreservedCodexTables(existingToml: string): string[] {
   return keptBlocks;
 }
 
+const MANAGED_OR_STRIPPED_TOP_KEYS = new Set([
+  "model_provider",
+  "web_search",
+  "model",
+  "model_reasoning_effort",
+]);
+
+function extractPreservedCodexTopLevelLines(existingToml: string): string[] {
+  const kept: string[] = [];
+  for (const line of existingToml.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break;
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const kv = /^([A-Za-z0-9_-]+)\s*=/.exec(trimmed);
+    if (!kv) continue;
+    if (MANAGED_OR_STRIPPED_TOP_KEYS.has(kv[1]!)) continue;
+    kept.push(line);
+  }
+  return kept;
+}
+
 function renderCodexToml(apiOrigin: string, existingToml: string): string {
-  const header = renderManagedCodexHeader(apiOrigin);
+  const topLines = extractPreservedCodexTopLevelLines(existingToml);
+  const headerLines = renderManagedCodexHeader(apiOrigin).split("\n");
+  // Insert preserved user top-level settings (e.g. approval_policy, sandbox_mode) right after web_search.
+  const webSearchIdx = headerLines.findIndex((l) => l.startsWith("web_search ="));
+  if (topLines.length > 0 && webSearchIdx >= 0) {
+    headerLines.splice(webSearchIdx + 1, 0, ...topLines);
+  }
+  const header = headerLines.join("\n");
   const preserved = extractPreservedCodexTables(existingToml);
   if (preserved.length === 0) {
     return `${header}\n`;
