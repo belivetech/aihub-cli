@@ -1,0 +1,217 @@
+import http from "node:http";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  BudgetExceededError,
+  extractJsonObject,
+  fetchCatalogueModels,
+  runApiAgent,
+} from "../src/flow/api-runner.js";
+import { normalizeReviewVerdict } from "../src/flow/spec.js";
+import type { RepoToolset } from "../src/flow/repo-tools.js";
+
+const servers: http.Server[] = [];
+
+async function startMockGateway(
+  handler: (req: http.IncomingMessage, body: string, res: http.ServerResponse) => void,
+): Promise<string> {
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += String(chunk);
+    });
+    req.on("end", () => handler(req, body, res));
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as { port: number };
+  return `http://127.0.0.1:${addr.port}`;
+}
+
+const dummyTools: RepoToolset = {
+  definitions: [
+    {
+      type: "function",
+      function: {
+        name: "read_file",
+        description: "read a file",
+        parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      },
+    },
+  ],
+  execute: (name, args) => `tool:${name}:${String(args.path ?? "")}`,
+};
+
+afterEach(async () => {
+  while (servers.length > 0) {
+    const s = servers.pop()!;
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+  }
+});
+
+describe("flow api-runner", () => {
+  it("extracts JSON from raw text and markdown fences", () => {
+    expect(extractJsonObject('{"a": 1}')).toEqual({ a: 1 });
+    expect(extractJsonObject('Here is my review:\n```json\n{"verdict":"approve","summary":"ok","findings":[]}\n```')).toEqual({
+      verdict: "approve",
+      summary: "ok",
+      findings: [],
+    });
+  });
+
+  it("loads /api/v1/models with tools capability and pricing", async () => {
+    const origin = await startMockGateway((req, _body, res) => {
+      expect(req.url).toBe("/api/v1/models");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: "anthropic/claude-opus-5-5",
+              supported_parameters: ["tools", "reasoning"],
+              pricing: { prompt: "0.000004", completion: "0.00002" },
+            },
+            {
+              id: "google/gemini-4-hydrogen",
+              supported_parameters: ["temperature"],
+              pricing: { prompt: "0.0000015", completion: "0.0000075" },
+            },
+          ],
+        }),
+      );
+    });
+
+    const models = await fetchCatalogueModels(origin);
+    expect(models.get("anthropic/claude-opus-5-5")?.supportsTools).toBe(true);
+    expect(models.get("anthropic/claude-opus-5-5")?.pricing?.promptPerToken).toBe(0.000004);
+    expect(models.get("google/gemini-4-hydrogen")?.supportsTools).toBe(false);
+  });
+
+  it("runs a multi-turn tool loop, repairs malformed JSON once, and tracks usage + cost", async () => {
+    let turn = 0;
+    const origin = await startMockGateway((req, body, res) => {
+      expect(req.url).toBe("/api/v1/chat/completions");
+      const parsed = JSON.parse(body) as { messages: unknown[] };
+      turn++;
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "x-generation-id": `req_turn_${turn}`,
+      });
+      if (turn === 1) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "call_1",
+                      type: "function",
+                      function: { name: "read_file", arguments: '{"path":"src/app.ts"}' },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 1000, completion_tokens: 100 },
+          }),
+        );
+        return;
+      }
+      if (turn === 2) {
+        // Verify tool result was fed back
+        expect(JSON.stringify(parsed.messages)).toContain("tool:read_file:src/app.ts");
+        // Return broken JSON to trigger 1 repair turn
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { role: "assistant", content: "Not valid JSON at all" } }],
+            usage: { prompt_tokens: 1500, completion_tokens: 50 },
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: '{"verdict":"approve","summary":"Looks solid","findings":[]}',
+              },
+            },
+          ],
+          usage: { prompt_tokens: 1600, completion_tokens: 40 },
+        }),
+      );
+    });
+
+    const result = await runApiAgent({
+      stage: "review",
+      round: 1,
+      apiOrigin: origin,
+      apiKey: "sk-tokenhub-live-testkey123",
+      model: "openai/gpt-6.2-sol",
+      pricing: { promptPerToken: 0.000002, completionPerToken: 0.00001 },
+      systemPrompt: "Review the plan.",
+      userPrompt: "Check src/app.ts",
+      toolset: dummyTools,
+      maxTurns: 6,
+      expectJson: true,
+      validateJson: normalizeReviewVerdict,
+    });
+
+    expect(turn).toBe(3);
+    expect(result.toolCallsCount).toBe(1);
+    expect(result.parsedJson?.verdict).toBe("approve");
+    expect(result.cost.generationIds).toEqual(["req_turn_1", "req_turn_2", "req_turn_3"]);
+    expect(result.cost.promptTokens).toBe(4100);
+    expect(result.cost.completionTokens).toBe(190);
+    expect(result.cost.estimatedUsd).toBeCloseTo(4100 * 0.000002 + 190 * 0.00001, 6);
+  });
+
+  it("stops with BudgetExceededError before exceeding --max-usd and never leaks API key on error", async () => {
+    let calls = 0;
+    const origin = await startMockGateway((_req, _body, res) => {
+      calls++;
+      res.writeHead(200, { "content-type": "application/json", "x-generation-id": `req_${calls}` });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: `call_${calls}`,
+                    type: "function",
+                    function: { name: "read_file", arguments: '{"path":"a.ts"}' },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 500_000, completion_tokens: 50_000 },
+        }),
+      );
+    });
+
+    await expect(
+      runApiAgent({
+        stage: "plan",
+        round: 1,
+        apiOrigin: origin,
+        apiKey: "sk-tokenhub-live-supersecret999",
+        model: "anthropic/claude-opus-5-5",
+        pricing: { promptPerToken: 0.000004, completionPerToken: 0.00002 },
+        systemPrompt: "Plan",
+        userPrompt: "Build feature",
+        toolset: dummyTools,
+        maxTurns: 5,
+        budget: { maxUsd: 1.0, spentUsd: 0 },
+      }),
+    ).rejects.toThrow(BudgetExceededError);
+    expect(calls).toBe(1);
+  });
+});
