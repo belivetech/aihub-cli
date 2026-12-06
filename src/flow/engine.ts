@@ -626,6 +626,28 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
         });
         recordCost(res.cost);
         const verdict = res.parsedJson!;
+        const failedCmds = cmdResults.filter((r) => r.exitCode !== 0 || r.timedOut);
+        if (failedCmds.length > 0) {
+          verdict.verdict = "fail";
+          for (const fc of failedCmds) {
+            const label = fc.timedOut ? "timed out" : `exited with code ${fc.exitCode}`;
+            const alreadyMentioned = verdict.findings.some(
+              (f) => (f.severity === "blocker" || f.severity === "major") && f.issue.includes(fc.command),
+            );
+            if (!alreadyMentioned) {
+              verdict.findings.unshift({
+                id: `CMD_${verdict.findings.length + 1}`,
+                severity: "blocker",
+                location: "Verification Commands",
+                issue: `Verification command \`${fc.command}\` ${label}.`,
+                suggestion: "Fix the underlying failure so the verification command exits 0.",
+              });
+            }
+          }
+          if (!verdict.summary.toLowerCase().includes("fail")) {
+            verdict.summary = `${failedCmds.length} verification command(s) failed (${verdict.summary}).`;
+          }
+        }
         writeRunArtifact(runDir, `verify-r${round}.json`, JSON.stringify(verdict, null, 2) + "\n", [deps.apiKey]);
         writeRunArtifact(
           runDir,

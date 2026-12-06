@@ -12,7 +12,8 @@ import { scrubFlowOutput, type FlowCliBackend, type RoleSpec } from "./spec.js";
 const DEFAULT_VERIFY_TIMEOUT_MS = 10 * 60 * 1000;
 const VERIFY_HEAD_BYTES = 4 * 1024;
 const VERIFY_TAIL_BYTES = 12 * 1024;
-const MAX_CLI_LOG_BYTES = 128 * 1024;
+const CLI_LOG_HEAD_BYTES = 64 * 1024;
+const CLI_LOG_TAIL_BYTES = 192 * 1024;
 
 export function supportsBoundedHeadlessEdit(backend: FlowCliBackend): boolean {
   return backend === "codex" || backend === "claude" || backend === "agy";
@@ -50,16 +51,37 @@ export interface SpawnCapturedResult {
   elapsedMs: number;
 }
 
+function killProcessGroup(pid: number | undefined, sig: NodeJS.Signals, fallbackKill: (s: NodeJS.Signals) => boolean): void {
+  if (pid && pid > 0) {
+    try {
+      process.kill(-pid, sig);
+      return;
+    } catch {
+      // Fall back to direct child signal if process group no longer exists
+    }
+  }
+  try {
+    fallbackKill(sig);
+  } catch {
+    // Already exited
+  }
+}
+
 export function spawnCaptured(opts: SpawnCapturedOptions): Promise<SpawnCapturedResult> {
   const startedAt = Date.now();
   return new Promise<SpawnCapturedResult>((resolve, reject) => {
     const child = spawn(opts.binPath, [...opts.args], {
       cwd: opts.cwd,
       env: opts.env,
+      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-    const chunks: Buffer[] = [];
+    // Retain head (64 KB) + rolling tail (192 KB) so long implementer runs never drop end-of-run errors
+    const headChunks: Buffer[] = [];
+    let headBytes = 0;
+    const tailChunks: Buffer[] = [];
+    let tailBytes = 0;
     let totalBytes = 0;
     let timedOut = false;
     let killTimer: NodeJS.Timeout | undefined;
@@ -69,9 +91,35 @@ export function spawnCaptured(opts: SpawnCapturedOptions): Promise<SpawnCaptured
       const text = scrubFlowOutput(buf.toString("utf8"), opts.extraSecrets);
       opts.onChunk?.(text);
       const scrubbedBuf = Buffer.from(text, "utf8");
-      if (totalBytes < MAX_CLI_LOG_BYTES * 2) {
-        chunks.push(scrubbedBuf);
-        totalBytes += scrubbedBuf.length;
+      totalBytes += scrubbedBuf.length;
+
+      if (headBytes < CLI_LOG_HEAD_BYTES) {
+        const remainingHead = CLI_LOG_HEAD_BYTES - headBytes;
+        if (scrubbedBuf.length <= remainingHead) {
+          headChunks.push(scrubbedBuf);
+          headBytes += scrubbedBuf.length;
+          return;
+        }
+        headChunks.push(scrubbedBuf.subarray(0, remainingHead));
+        headBytes += remainingHead;
+        const overflow = scrubbedBuf.subarray(remainingHead);
+        tailChunks.push(overflow);
+        tailBytes += overflow.length;
+      } else {
+        tailChunks.push(scrubbedBuf);
+        tailBytes += scrubbedBuf.length;
+      }
+
+      while (tailBytes > CLI_LOG_TAIL_BYTES && tailChunks.length > 0) {
+        const excess = tailBytes - CLI_LOG_TAIL_BYTES;
+        const first = tailChunks[0]!;
+        if (first.length <= excess) {
+          tailChunks.shift();
+          tailBytes -= first.length;
+        } else {
+          tailChunks[0] = first.subarray(excess);
+          tailBytes -= excess;
+        }
       }
     };
 
@@ -79,23 +127,20 @@ export function spawnCaptured(opts: SpawnCapturedOptions): Promise<SpawnCaptured
     child.stderr?.on("data", record);
 
     const onSignal = (sig: NodeJS.Signals) => {
-      child.kill(sig);
+      killProcessGroup(child.pid, sig, (s) => child.kill(s));
     };
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
     process.on("SIGHUP", onSignal);
 
     if (opts.timeoutMs && opts.timeoutMs > 0) {
+      const graceMs = Math.min(2_000, Math.max(150, Math.floor(opts.timeoutMs / 4)));
       timeoutTimer = setTimeout(() => {
         timedOut = true;
-        child.kill("SIGTERM");
+        killProcessGroup(child.pid, "SIGTERM", (s) => child.kill(s));
         killTimer = setTimeout(() => {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            // already dead
-          }
-        }, 5_000);
+          killProcessGroup(child.pid, "SIGKILL", (s) => child.kill(s));
+        }, graceMs);
         killTimer.unref();
       }, opts.timeoutMs);
       timeoutTimer.unref();
@@ -116,7 +161,14 @@ export function spawnCaptured(opts: SpawnCapturedOptions): Promise<SpawnCaptured
 
     child.on("close", (code, signal) => {
       cleanup();
-      const raw = Buffer.concat(chunks).toString("utf8");
+      const headText = Buffer.concat(headChunks).toString("utf8");
+      const tailText = Buffer.concat(tailChunks).toString("utf8");
+      const keptBytes = headBytes + tailBytes;
+      const droppedBytes = Math.max(0, totalBytes - keptBytes);
+      const raw =
+        droppedBytes > 0
+          ? `${headText}\n... [TRUNCATED ${droppedBytes} bytes from middle of log] ...\n${tailText}`
+          : headText + tailText;
       const output = scrubFlowOutput(raw, opts.extraSecrets);
       let exitCode = code ?? 0;
       if (timedOut) {
@@ -329,6 +381,10 @@ export async function runVerificationCommand(
     ...(opts.parentEnv ?? process.env),
     CI: "true",
   };
+  // Strip AI Hub API keys so model-written verification commands cannot read them from env.
+  // Other ambient shell credentials remain inherited (documented in README).
+  delete env.BELIVE_TOKENHUB_API_KEY;
+  delete env.TOKENHUB_API_KEY;
   const res = await spawnCaptured({
     binPath: "/bin/sh",
     args: ["-c", command],

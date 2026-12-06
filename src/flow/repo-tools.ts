@@ -24,6 +24,11 @@ const MAX_READ_BYTES = 32 * 1024;
 const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const MAX_SEARCH_HITS = 60;
 const MAX_LIST_ENTRIES = 200;
+const DEFAULT_MAX_SEARCH_FILES = 5_000;
+
+export interface RepoToolsetOptions {
+  maxSearchFiles?: number;
+}
 
 const TOOL_DEFINITIONS: readonly OpenAiToolDefinition[] = [
   {
@@ -195,11 +200,47 @@ function walkRepoFiles(
   return { files, withheldCount, truncated };
 }
 
+function enumerateRepoFiles(
+  realRepoRoot: string,
+  subdirRel: string,
+  limit: number,
+  runGit: (args: readonly string[]) => { ok: true; stdout: string } | { ok: false; error: string },
+): { files: string[]; withheldCount: number; truncated: boolean } {
+  const gitArgs = ["ls-files", "-co", "--exclude-standard", "-z"];
+  if (subdirRel) {
+    gitArgs.push("--", subdirRel);
+  }
+  const gitRes = runGit(gitArgs);
+  if (gitRes.ok) {
+    const rawPaths = gitRes.stdout.split("\0").filter(Boolean).sort();
+    const files: string[] = [];
+    let withheldCount = 0;
+    let truncated = false;
+    for (const rel of rawPaths) {
+      if (files.length >= limit) {
+        truncated = true;
+        break;
+      }
+      if (isSensitiveRepoPath(rel)) {
+        withheldCount++;
+        files.push(`${rel} [WITHHELD]`);
+      } else {
+        files.push(rel);
+      }
+    }
+    return { files, withheldCount, truncated };
+  }
+  const startAbs = subdirRel ? path.join(realRepoRoot, subdirRel) : realRepoRoot;
+  return walkRepoFiles(realRepoRoot, startAbs, limit);
+}
+
 export function createRepoToolset(
   repoRoot: string,
   extraSecrets: readonly string[] = [],
+  options: RepoToolsetOptions = {},
 ): RepoToolset {
   const realRepoRoot = fs.realpathSync(repoRoot);
+  const maxSearchFiles = Math.max(1, options.maxSearchFiles ?? DEFAULT_MAX_SEARCH_FILES);
 
   const runGit = (args: readonly string[]): { ok: true; stdout: string } | { ok: false; error: string } => {
     try {
@@ -226,16 +267,16 @@ export function createRepoToolset(
             1,
             Math.min(MAX_LIST_ENTRIES, typeof args.max_results === "number" ? Math.floor(args.max_results) : 150),
           );
-          let startAbs = realRepoRoot;
+          let subdirRel = "";
           if (subdir) {
             const resolved = resolveContainedPath(realRepoRoot, subdir);
             if (!resolved.ok) return resolved.error;
-            startAbs = resolved.absPath;
+            subdirRel = resolved.relPosix;
           }
-          const walked = walkRepoFiles(realRepoRoot, startAbs, maxResults);
+          const walked = enumerateRepoFiles(realRepoRoot, subdirRel, maxResults, runGit);
           const lines = [...walked.files];
           if (walked.truncated) {
-            lines.push(`... [TRUNCATED at ${maxResults} files; pass subdir to narrow]`);
+            lines.push(`... [TRUNCATED: file list capped at ${maxResults} files; pass subdir to narrow]`);
           }
           return lines.length > 0 ? lines.join("\n") : "(no files found)";
         }
@@ -278,13 +319,13 @@ export function createRepoToolset(
             1,
             Math.min(MAX_SEARCH_HITS, typeof args.max_results === "number" ? Math.floor(args.max_results) : 40),
           );
-          let startAbs = realRepoRoot;
+          let subdirRel = "";
           if (subdir) {
             const resolved = resolveContainedPath(realRepoRoot, subdir);
             if (!resolved.ok) return resolved.error;
-            startAbs = resolved.absPath;
+            subdirRel = resolved.relPosix;
           }
-          const walked = walkRepoFiles(realRepoRoot, startAbs, 2000);
+          const walked = enumerateRepoFiles(realRepoRoot, subdirRel, maxSearchFiles, runGit);
           const hits: string[] = [];
           let withheldSkipped = 0;
 
@@ -296,7 +337,7 @@ export function createRepoToolset(
             const abs = path.join(realRepoRoot, entry);
             try {
               const st = fs.lstatSync(abs);
-              if (!st.isFile() || st.size > MAX_SEARCH_FILE_BYTES) continue;
+              if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_SEARCH_FILE_BYTES) continue;
               const buf = fs.readFileSync(abs);
               if (buf.subarray(0, 4096).includes(0)) continue;
               const lines = buf.toString("utf8").split(/\r?\n/);
@@ -311,11 +352,22 @@ export function createRepoToolset(
             }
             if (hits.length >= maxHits) break;
           }
-          const footer =
-            withheldSkipped > 0
-              ? `\n[WITHHELD: ${withheldSkipped} sensitive file(s) skipped by secret policy]`
-              : "";
-          if (hits.length === 0) return `(no matches for "${query}")${footer}`;
+          const notices: string[] = [];
+          if (walked.truncated) {
+            notices.push(
+              `[TRUNCATED: search stopped after inspecting ${maxSearchFiles} files; pass subdir to search remaining files]`,
+            );
+          }
+          if (withheldSkipped > 0) {
+            notices.push(`[WITHHELD: ${withheldSkipped} sensitive file(s) skipped by secret policy]`);
+          }
+          const footer = notices.length > 0 ? `\n${notices.join("\n")}` : "";
+          if (hits.length === 0) {
+            if (walked.truncated) {
+              return `(no matches for "${query}" within the first ${maxSearchFiles} files)${footer}`;
+            }
+            return `(no matches for "${query}")${footer}`;
+          }
           return hits.join("\n") + footer;
         }
 

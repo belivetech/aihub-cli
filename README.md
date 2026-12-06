@@ -67,7 +67,7 @@ aihub setup    [--open] [--clear]
 aihub doctor   [--base-url <origin>] [--smoke]
 aihub models   [<search>] [--base-url <origin>] [--json]
 aihub config   [show | init [--force] | set <harness>.model <id> | set <harness>.effort <level> | unset <key>]
-aihub flow     ["<task>" | resume [--last|<id>] | presets] [--preset balanced|thorough] [--auto] [--run-verify] [--max-usd <n>]
+aihub flow     ["<task>" | models | resume [--last|<id>] | presets] [--preset balanced|thorough] [--pick] [--auto] [--run-verify] [--max-usd <n>]
 aihub claude   [--base-url <origin>] [--model <id>] [--effort low|medium|high|max] [<claude args...>]
 aihub codex    [--base-url <origin>] [--model <id>] [--effort low|medium|high|xhigh] [<codex args...>]
 aihub dsh      [--base-url <origin>] [--model <id>] [--effort <level>] [<dsh args...>]
@@ -82,17 +82,17 @@ You can also set `AIHUB_BASE_URL` in the environment to override the gateway ori
 Run a deterministic **Plan → Plan Review ↔ Revise → Implement → Independent Verify** pipeline mixing Claude, GPT/Codex, Gemini, DeepSeek, Qwen, and GLM through your single BeLive AI Hub key:
 
 ```bash
+aihub flow models                                    # interactive picker for saved defaults
 aihub flow "Add rate limiting to POST /v1/export"
 aihub flow "Refactor auth middleware" --preset thorough --max-usd 5
-aihub flow "Fix pagination" \
-  --planner api:deepseek/deepseek-v4-pro \
-  --reviewer api:qwen/qwen3.8-max \
-  --verifier api:z-ai/glm-5.4
+aihub flow "Fix pagination" --pick                   # pick models for this run (optional save)
+aihub config set flow.reviewer api:qwen/qwen3.8-max  # save individual role defaults
 aihub flow resume --last
 ```
 
 - **Hybrid execution:** Planner, Plan Reviewer, and Verifier use `aihub`'s built-in read-only `api` backend (zero extra CLI installs; preflight checks that each model declares `"tools"` in `/api/v1/models`). Implementer delegates to an installed coding CLI (`codex`, `claude`, `agy`, or interactive `dsh`/`opencode`).
-- **Verification commands safety:** In interactive mode, `aihub flow` prints each `## Verification Commands` entry from `plan.md` and asks before running it. In `--auto` mode, verification commands are **never executed** unless `--run-verify` is also passed. Executed commands run with `CI=true`, a 10-minute timeout (`--verify-timeout-s`), and a 16 KB output cap.
+- **Saved defaults & precedence:** Save defaults via `aihub flow models` or `aihub config set flow.<preset|planner|reviewer|implementer|verifier> <value>`. Precedence per role is **CLI flag > saved role > saved preset > built-in `balanced`**, printed in preflight as `(flag)`, `(config)`, or `(preset)`.
+- **Verification commands safety:** In interactive mode, `aihub flow` prints each `## Verification Commands` entry from `plan.md` and asks before running it. In `--auto` mode, verification commands are **never executed** unless `--run-verify` is also passed. Executed commands run in a detached process group with `CI=true`, a 10-minute timeout (`--verify-timeout-s`, process-group kill on timeout), and a 16 KB output cap; any non-zero exit or timeout forces verification to `fail`. `BELIVE_TOKENHUB_API_KEY` and `TOKENHUB_API_KEY` are stripped from verification command environments, while other ambient shell credentials (such as AWS or GitHub env vars) remain inherited.
 - **Headless implementer permissions:** `codex` runs `exec -s workspace-write`; `claude` runs `-p --permission-mode acceptEdits` (edits files only; does not run shell commands — verification covers test runs); `agy` runs `-p --mode accept-edits`. Use `--interactive-impl` (or `[i]` at the plan checkpoint) to steer the Implementer interactively in your terminal.
 - **Secret boundary & artifacts:** Run state and diffs are stored in `~/.aihub/runs/<repo-hash>/<run-id>/` (`0600`) and automatically pruned after 14 days (keeping up to 20 runs per repo). Sensitive data files (`.env*`, `*.pem`, `*.key`, data `*credentials*`/`*secret*`, `.git/config`) are withheld with explicit `[WITHHELD]` markers while source files like `src/credentials.ts` remain readable. Pattern redaction in flow outputs is best-effort defense in depth alongside the filename denylist — not a full DLP guarantee.
 - **Dirty working trees:** Passing `--allow-dirty` permits starting with uncommitted tracked edits; pre-existing edits on already-modified files will appear in `git diff` during verification.

@@ -132,12 +132,67 @@ describe("flow cli-runner", () => {
     expect(big.output.startsWith("AAAA")).toBe(true);
     expect(big.output.endsWith("ZZZZ")).toBe(true);
 
-    // 2. Timeout test (kills hanging command)
-    const hung = await runVerificationCommand(`node -e "setTimeout(() => {}, 10000)"`, {
+    // 2. Process-group kill repro: `sleep 8; echo done` killed at 400ms must close well before 8s
+    const startMs = Date.now();
+    const hung = await runVerificationCommand(`sleep 8; echo done`, {
       cwd: repo,
-      timeoutMs: 250,
+      timeoutMs: 400,
     });
+    const elapsed = Date.now() - startMs;
     expect(hung.timedOut).toBe(true);
-    expect(hung.exitCode).not.toBe(0);
+    expect(hung.exitCode).toBe(124);
+    expect(hung.output).not.toContain("done");
+    expect(elapsed).toBeLessThan(3_000);
+  });
+
+  it("strips BELIVE_TOKENHUB_API_KEY and TOKENHUB_API_KEY from verification command env", async () => {
+    const repo = mkTmp("verify-env-");
+    const res = await runVerificationCommand(
+      `node -e "console.log(JSON.stringify({a:process.env.BELIVE_TOKENHUB_API_KEY||'',b:process.env.TOKENHUB_API_KEY||'',c:process.env.OTHER_VAR||''}))"`,
+      {
+        cwd: repo,
+        timeoutMs: 5_000,
+        parentEnv: {
+          ...process.env,
+          BELIVE_TOKENHUB_API_KEY: "sk-tokenhub-live-must-not-leak",
+          TOKENHUB_API_KEY: "sk-tokenhub-live-must-not-leak-2",
+          OTHER_VAR: "kept",
+        },
+      },
+    );
+    expect(res.exitCode).toBe(0);
+    const parsed = JSON.parse(res.output.trim()) as { a: string; b: string; c: string };
+    expect(parsed.a).toBe("");
+    expect(parsed.b).toBe("");
+    expect(parsed.c).toBe("kept");
+  });
+
+  it("retains head and tail of long implementer logs (> 256 KB) so end-of-run errors survive", async () => {
+    const tmp = mkTmp("cli-log-cap-");
+    const aihubHome = path.join(tmp, "aihub-home");
+    const repo = path.join(tmp, "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    const bin = makeStubBin(
+      tmp,
+      "codex",
+      `node -e "process.stdout.write('START_MARKER\\n' + 'X'.repeat(320000) + '\\nFINAL_ERROR_MARKER\\n')"`,
+    );
+
+    const res = await runCliStage({
+      role: { backend: "codex", model: "openai/gpt-6.2-sol", effort: "low" },
+      binPath: bin,
+      aihubHome,
+      repoRoot: repo,
+      isGitRepo: true,
+      target: resolveTargetEnv({}, {}),
+      apiKey: "sk-tokenhub-live-test",
+      prompt: "Run",
+      interactive: false,
+      supportsCodexNoDaemon: true,
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.output).toContain("START_MARKER");
+    expect(res.output).toContain("FINAL_ERROR_MARKER");
+    expect(res.output).toContain("TRUNCATED");
   });
 });

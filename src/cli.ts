@@ -52,7 +52,7 @@ Usage:
   aihub doctor   [--base-url <origin>] [--smoke]
   aihub models   [<search>] [--base-url <origin>] [--json]
   aihub config   [show | init [--force] | set <harness>.model <id> | set <harness>.effort <level> | unset <key>]
-  aihub flow     ["<task>" | resume [--last|<id>] | presets] [--preset balanced|thorough] [--auto] [--run-verify] [--max-usd <n>]
+  aihub flow     ["<task>" | models | resume [--last|<id>] | presets] [--preset balanced|thorough] [--pick] [--auto] [--run-verify] [--max-usd <n>]
   aihub update   [--check]
   aihub claude   [--base-url <origin>] [--model <id>] [--effort low|medium|high|max] [<claude args...>]
   aihub codex    [--base-url <origin>] [--model <id>] [--effort low|medium|high|xhigh] [<codex args...>]

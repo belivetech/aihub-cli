@@ -215,4 +215,81 @@ describe("flow engine", () => {
     expect(firstRes.state.stage).toBe("plan");
     expect(firstRes.state.totalEstimatedUsd).toBeCloseTo(0.06, 4);
   });
+
+  it("forces verify verdict to fail when any executed verification command exits non-zero even if model says pass", async () => {
+    const aihubHome = mkTmp("eng-home-");
+    const repo = mkTmp("eng-repo-");
+    initGitRepo(repo);
+
+    const { runDir, state } = createFlowRun({
+      aihubHome,
+      repoRoot: repo,
+      task: "Failing command check",
+      preset: "balanced",
+      roles: ROLES,
+      baseline: captureGitBaseline(repo),
+      maxPlanRounds: 1,
+      maxVerifyRounds: 1,
+      maxUsd: 2.0,
+    });
+
+    const result = await runFlowEngine({
+      runDir,
+      state,
+      aihubHome,
+      target: resolveTargetEnv({}, {}),
+      apiKey: "sk-tokenhub-live-test",
+      catalogueModels: new Map(),
+      resolveCliBinary: () => "/usr/bin/true",
+      auto: true,
+      interactiveImpl: false,
+      runVerify: true,
+      verifyTimeoutMs: 5_000,
+      askUser: async () => "q",
+      log: () => {},
+      runApi: async <T = unknown>(opts: RunApiAgentOptions<T>): Promise<RunApiAgentResult<T>> => {
+        const cost = {
+          stage: opts.stage,
+          round: opts.round,
+          backend: "api" as const,
+          model: opts.model,
+          promptTokens: 50,
+          completionTokens: 20,
+          cachedTokens: 0,
+          estimatedUsd: 0.001,
+          generationIds: ["req_1"],
+          elapsedMs: 5,
+        };
+        if (opts.stage === "plan") return { text: SAMPLE_PLAN, toolCallsCount: 0, cost };
+        if (opts.stage === "review") {
+          const raw = { verdict: "approve", summary: "ok", findings: [] };
+          return { text: JSON.stringify(raw), parsedJson: opts.validateJson!(raw), toolCallsCount: 0, cost };
+        }
+        // Verifier model erroneously says PASS despite non-zero verification command!
+        const raw = {
+          verdict: "pass",
+          summary: "Looks fine to me",
+          criteria: [{ criterion: "helper.ts exports double(n)", status: "pass", evidence: "looks ok" }],
+          findings: [],
+        };
+        return { text: JSON.stringify(raw), parsedJson: opts.validateJson!(raw), toolCallsCount: 0, cost };
+      },
+      runCli: async () => ({ exitCode: 0, timedOut: false, output: "done", elapsedMs: 10 }),
+      execVerifyCmd: async (cmd) => ({
+        command: cmd,
+        exitCode: 1,
+        timedOut: false,
+        truncated: false,
+        elapsedMs: 20,
+        output: "TS2322: Type error",
+      }),
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.state.status).toBe("paused");
+    expect(result.state.pauseReason).toBe("verify_failed");
+    const savedReport = JSON.parse(readRunArtifact(runDir, "verify-r1.json") ?? "{}");
+    expect(savedReport.verdict).toBe("fail");
+    expect(JSON.stringify(savedReport.findings)).toContain("npm run typecheck");
+  });
 });

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
+import { loadUserConfig, type FlowDefaults } from "../config.js";
 import {
   resolveApiKey,
   resolveTargetEnv,
@@ -13,6 +14,7 @@ import {
   supportsBoundedHeadlessEdit,
 } from "../flow/cli-runner.js";
 import { runFlowEngine } from "../flow/engine.js";
+import { runFlowModelPicker } from "../flow/picker.js";
 import {
   BUILTIN_PRESETS,
   formatRoleSpec,
@@ -21,6 +23,7 @@ import {
   resolveAutoImplementer,
   type AutoRoleSpec,
   type FlowCliBackend,
+  type FlowPreset,
   type RoleSpec,
 } from "../flow/spec.js";
 import {
@@ -38,6 +41,7 @@ const FLOW_HELP_TEXT = `aihub flow — Multi-model Plan -> Review -> Implement -
 Usage:
   aihub flow "<task>" [options]
   aihub flow --task-file <path> [options]
+  aihub flow models            Interactive picker for planner / reviewer / implementer / verifier defaults
   aihub flow resume [<run-id> | --last] [options]
   aihub flow presets
 
@@ -47,6 +51,7 @@ Options:
   --reviewer <spec>            Override plan reviewer (api:<model>[@<effort>])
   --implementer <spec>         Override implementer (codex|claude|agy|dsh|opencode:<model>[@<effort>] or auto)
   --verifier <spec>            Override verifier (api:<model>[@<effort>])
+  --pick                       Interactively pick models for this run (with option to save as default)
   --auto                       Run without interactive plan gate (does NOT execute plan shell commands unless --run-verify is set)
   --run-verify                 Opt in to executing plan ## Verification Commands in --auto mode
   --interactive-impl           Launch Implementer CLI interactively (TTY) with approved plan.md
@@ -59,22 +64,148 @@ Options:
   --dry-run                    Run preflight checks (key, models/tools, CLIs, git) without API calls
 
 Examples:
+  aihub flow models
   aihub flow "Add rate limiting to POST /v1/export"
   aihub flow "Refactor auth middleware" --preset thorough --max-usd 5
-  aihub flow "Fix pagination" --planner api:deepseek/deepseek-v4-pro --reviewer api:qwen/qwen3.8-max --verifier api:z-ai/glm-5.4
+  aihub flow "Fix pagination" --pick
   aihub flow resume --last
 `;
 
+export type RoleSource = "flag" | "config" | "preset";
+
+export interface ResolvedFlowRoles {
+  presetName: string;
+  roles: FlowRunRoles;
+  sources: {
+    planner: RoleSource;
+    reviewer: RoleSource;
+    implementer: RoleSource;
+    verifier: RoleSource;
+  };
+}
+
+export function resolveFlowRolesWithSources(opts: {
+  cliPreset?: string;
+  cliPlanner?: string;
+  cliReviewer?: string;
+  cliImplementer?: string;
+  cliVerifier?: string;
+  savedFlow?: FlowDefaults;
+  findBinary: (bin: FlowCliBackend) => string | null;
+}): ResolvedFlowRoles {
+  const saved = opts.savedFlow;
+
+  // Validate saved preset if needed (and resolve preset precedence: CLI --preset > saved flow.preset > balanced)
+  let preset: FlowPreset;
+  if (opts.cliPreset) {
+    preset = getPreset(opts.cliPreset);
+  } else if (saved?.preset) {
+    try {
+      preset = getPreset(saved.preset);
+    } catch (err) {
+      throw new Error(
+        `Invalid saved config "flow.preset" ("${saved.preset}"): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  } else {
+    preset = getPreset("balanced");
+  }
+
+  const resolveApiField = (
+    field: "planner" | "reviewer" | "verifier",
+    cliRaw: string | undefined,
+    savedRaw: string | undefined,
+    presetRole: RoleSpec,
+  ): { role: RoleSpec; source: RoleSource } => {
+    if (cliRaw) {
+      const spec = parseRoleSpec(cliRaw);
+      if (spec.backend === "auto") {
+        throw new Error(`Role spec "${cliRaw}" is only valid for --implementer.`);
+      }
+      if (spec.backend !== "api") {
+        throw new Error(`In v1, --${field} must use the built-in 'api:<model>' backend (got "${cliRaw}").`);
+      }
+      return { role: spec, source: "flag" };
+    }
+    if (!opts.cliPreset && savedRaw) {
+      let spec: AutoRoleSpec;
+      try {
+        spec = parseRoleSpec(savedRaw);
+      } catch (err) {
+        throw new Error(
+          `Invalid saved config "flow.${field}" ("${savedRaw}"): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      if (spec.backend === "auto" || spec.backend !== "api") {
+        throw new Error(
+          `Invalid saved config "flow.${field}" ("${savedRaw}"): v1 requires an 'api:<model>' role spec.`,
+        );
+      }
+      return { role: spec, source: "config" };
+    }
+    return { role: presetRole, source: "preset" };
+  };
+
+  const resolveImplField = (): { role: RoleSpec; source: RoleSource } => {
+    if (opts.cliImplementer) {
+      const spec = parseRoleSpec(opts.cliImplementer);
+      if (spec.backend === "api") {
+        throw new Error("Implementer requires a coding CLI backend or 'auto', not 'api'.");
+      }
+      return { role: resolveAutoImplementer(spec, opts.findBinary), source: "flag" };
+    }
+    if (!opts.cliPreset && saved?.implementer) {
+      let spec: AutoRoleSpec;
+      try {
+        spec = parseRoleSpec(saved.implementer);
+      } catch (err) {
+        throw new Error(
+          `Invalid saved config "flow.implementer" ("${saved.implementer}"): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      if (spec.backend === "api") {
+        throw new Error(
+          `Invalid saved config "flow.implementer" ("${saved.implementer}"): requires a CLI backend or 'auto', not 'api'.`,
+        );
+      }
+      return { role: resolveAutoImplementer(spec, opts.findBinary), source: "config" };
+    }
+    return { role: resolveAutoImplementer(preset.implementer, opts.findBinary), source: "preset" };
+  };
+
+  const p = resolveApiField("planner", opts.cliPlanner, saved?.planner, preset.planner);
+  const r = resolveApiField("reviewer", opts.cliReviewer, saved?.reviewer, preset.reviewer);
+  const i = resolveImplField();
+  const v = resolveApiField("verifier", opts.cliVerifier, saved?.verifier, preset.verifier);
+
+  return {
+    presetName: preset.name,
+    roles: {
+      planner: p.role,
+      reviewer: r.role,
+      implementer: i.role,
+      verifier: v.role,
+    },
+    sources: {
+      planner: p.source,
+      reviewer: r.source,
+      implementer: i.source,
+      verifier: v.source,
+    },
+  };
+}
+
 export interface ParsedFlowArgs {
-  mode: "help" | "presets" | "new" | "resume";
+  mode: "help" | "presets" | "models" | "new" | "resume";
   task?: string;
   taskFile?: string;
   resumeTarget?: string;
-  preset: string;
+  preset?: string;
   planner?: string;
   reviewer?: string;
   implementer?: string;
   verifier?: string;
+  pick: boolean;
   auto: boolean;
   runVerify: boolean;
   interactiveImpl: boolean;
@@ -113,63 +244,45 @@ function parseNonNegNumber(raw: string, flag: string): number {
 }
 
 export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
+  const baseDefaults = {
+    pick: false,
+    auto: false,
+    runVerify: false,
+    interactiveImpl: false,
+    allowDirty: false,
+    dryRun: false,
+    maxPlanRounds: 3,
+    maxVerifyRounds: 2,
+    verifyTimeoutSec: 600,
+  };
   if (args.length === 0) {
-    return {
-      mode: "help",
-      preset: "balanced",
-      auto: false,
-      runVerify: false,
-      interactiveImpl: false,
-      allowDirty: false,
-      dryRun: false,
-      maxPlanRounds: 3,
-      maxVerifyRounds: 2,
-      verifyTimeoutSec: 600,
-    };
+    return { mode: "help", ...baseDefaults };
   }
 
   let mode: ParsedFlowArgs["mode"] = "new";
   let startIdx = 0;
   const first = args[0]!;
   if (first === "--help" || first === "-h" || first === "help") {
-    return {
-      mode: "help",
-      preset: "balanced",
-      auto: false,
-      runVerify: false,
-      interactiveImpl: false,
-      allowDirty: false,
-      dryRun: false,
-      maxPlanRounds: 3,
-      maxVerifyRounds: 2,
-      verifyTimeoutSec: 600,
-    };
+    return { mode: "help", ...baseDefaults };
   }
   if (first === "presets") {
-    return {
-      mode: "presets",
-      preset: "balanced",
-      auto: false,
-      runVerify: false,
-      interactiveImpl: false,
-      allowDirty: false,
-      dryRun: false,
-      maxPlanRounds: 3,
-      maxVerifyRounds: 2,
-      verifyTimeoutSec: 600,
-    };
+    return { mode: "presets", ...baseDefaults };
   }
-  if (first === "resume") {
+  if (first === "models") {
+    mode = "models";
+    startIdx = 1;
+  } else if (first === "resume") {
     mode = "resume";
     startIdx = 1;
   }
 
-  let preset = "balanced";
+  let preset: string | undefined;
   let taskFile: string | undefined;
   let planner: string | undefined;
   let reviewer: string | undefined;
   let implementer: string | undefined;
   let verifier: string | undefined;
+  let pick = false;
   let auto = false;
   let runVerify = false;
   let interactiveImpl = false;
@@ -187,18 +300,7 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
   for (let i = startIdx; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--help" || a === "-h") {
-      return {
-        mode: "help",
-        preset,
-        auto,
-        runVerify,
-        interactiveImpl,
-        allowDirty,
-        dryRun,
-        maxPlanRounds,
-        maxVerifyRounds,
-        verifyTimeoutSec,
-      };
+      return { mode: "help", ...baseDefaults };
     }
     if (a === "--preset" || a.startsWith("--preset=")) {
       [preset, i] = takeVal(args, i, "--preset");
@@ -222,6 +324,10 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
     }
     if (a === "--verifier" || a.startsWith("--verifier=")) {
       [verifier, i] = takeVal(args, i, "--verifier");
+      continue;
+    }
+    if (a === "--pick") {
+      pick = true;
       continue;
     }
     if (a === "--auto") {
@@ -286,6 +392,28 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
     positional.push(a);
   }
 
+  if (mode === "models") {
+    if (positional.length > 0) {
+      throw new Error(`Unexpected argument "${positional[0]}" for 'aihub flow models'.`);
+    }
+    return {
+      mode,
+      preset,
+      pick: true,
+      auto,
+      runVerify,
+      interactiveImpl,
+      allowDirty,
+      dryRun,
+      maxPlanRounds,
+      maxVerifyRounds,
+      maxUsd,
+      verifyTimeoutSec,
+      env,
+      baseUrl,
+    };
+  }
+
   if (mode === "resume") {
     if (!resumeTarget) {
       resumeTarget = positional[0] ?? "--last";
@@ -294,6 +422,7 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
       mode,
       resumeTarget,
       preset,
+      pick: false,
       auto,
       runVerify,
       interactiveImpl,
@@ -325,6 +454,7 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
     reviewer,
     implementer,
     verifier,
+    pick,
     auto,
     runVerify,
     interactiveImpl,
@@ -349,7 +479,6 @@ export interface RunFlowCommandOptions {
   stdin?: NodeJS.ReadableStream;
   writeOut: (s: string) => void;
   writeErr: (s: string) => void;
-  // Injectable hooks for tests
   fetchModels?: (apiOrigin: string) => Promise<Map<string, CatalogueModelInfo>>;
   findBinary?: (bin: FlowCliBackend) => string | null;
   askUser?: (prompt: string) => Promise<string>;
@@ -391,7 +520,7 @@ function printPresets(writeOut: (s: string) => void): void {
     writeOut(`    verifier:    ${formatRoleSpec(preset.verifier)}\n\n`);
   }
   writeOut(
-    "Override any role with --planner / --reviewer / --implementer / --verifier (e.g. api:deepseek/deepseek-v4-pro, api:qwen/qwen3.8-max, api:z-ai/glm-5.4).\n",
+    "Save defaults with 'aihub flow models' or 'aihub config set flow.<role> <spec>'.\n",
   );
 }
 
@@ -436,6 +565,67 @@ export async function runFlowCommand(
       ? resolveTargetEnv({ env: parsed.env, baseUrl: parsed.baseUrl }, opts.parentEnv)
       : (opts.targetOverride ?? resolveTargetEnv({}, opts.parentEnv));
 
+  const findBinary =
+    opts.findBinary ?? ((bin: FlowCliBackend) => resolveBinaryOnPath(bin, opts.parentEnv.PATH));
+  const fetchModelsFn = opts.fetchModels ?? fetchCatalogueModels;
+
+  // Interactive picker mode (`aihub flow models`)
+  if (parsed.mode === "models") {
+    if (parsed.auto) {
+      throw new Error(
+        "Cannot use --auto with 'aihub flow models'. Set defaults non-interactively via 'aihub config set flow.<role> <spec>' or pass --planner / --reviewer / --implementer / --verifier.",
+      );
+    }
+    if (!opts.isTTY) {
+      throw new Error(
+        "'aihub flow models' requires an interactive terminal (TTY). Pass --planner / --reviewer / --implementer / --verifier on 'aihub flow', or run 'aihub config set flow.<role> <spec>'.",
+      );
+    }
+    const userCfg = loadUserConfig(opts.aihubHome);
+    const resolved = resolveFlowRolesWithSources({
+      cliPreset: parsed.preset,
+      savedFlow: userCfg.flow,
+      findBinary,
+    });
+    const catalogue = await fetchModelsFn(target.apiOrigin);
+
+    let rl: readline.Interface | undefined;
+    const askUser =
+      opts.askUser ??
+      (async (prompt: string) => {
+        if (!rl) {
+          rl = readline.createInterface({ input: opts.stdin ?? process.stdin, output: process.stdout });
+        }
+        return rl.question(prompt);
+      });
+    try {
+      await runFlowModelPicker({
+        aihubHome: opts.aihubHome,
+        currentRoles: resolved.roles,
+        catalogue,
+        findBinary,
+        askUser,
+        writeOut: opts.writeOut,
+      });
+      return 0;
+    } finally {
+      rl?.close();
+    }
+  }
+
+  if (parsed.pick) {
+    if (parsed.auto) {
+      throw new Error(
+        "Cannot combine --pick with --auto. Pass --planner / --reviewer / --implementer / --verifier explicitly instead.",
+      );
+    }
+    if (!opts.isTTY) {
+      throw new Error(
+        "--pick requires an interactive terminal (TTY). Pass --planner / --reviewer / --implementer / --verifier explicitly instead.",
+      );
+    }
+  }
+
   const resolvedCred = resolveApiKey(opts.aihubHome, target, opts.parentEnv);
   if (!resolvedCred) {
     if (target.isCustomBaseUrl) {
@@ -449,178 +639,178 @@ export async function runFlowCommand(
   }
   const apiKey = resolvedCred.key;
 
-  const findBinary =
-    opts.findBinary ?? ((bin: FlowCliBackend) => resolveBinaryOnPath(bin, opts.parentEnv.PATH));
-  const fetchModelsFn = opts.fetchModels ?? fetchCatalogueModels;
-
-  // Resolve roles & state (either resuming an existing run or starting a new one)
-  let runDir: string;
-  let state: FlowState;
-
-  if (parsed.mode === "resume") {
-    const loaded = resolveRunForResume(opts.aihubHome, opts.cwd, parsed.resumeTarget ?? "--last");
-    runDir = loaded.runDir;
-    state = loaded.state;
-    if (parsed.maxUsd !== undefined) {
-      state.maxUsd = parsed.maxUsd;
-      writeRunState(runDir, state);
-    }
-  } else {
-    const preset = getPreset(parsed.preset);
-    const parseOrDefault = (override: string | undefined, fallback: RoleSpec): RoleSpec => {
-      if (!override) return fallback;
-      const spec = parseRoleSpec(override);
-      if (spec.backend === "auto") {
-        throw new Error(`Role spec "${override}" is only valid for --implementer.`);
-      }
-      return spec;
-    };
-
-    const planner = parseOrDefault(parsed.planner, preset.planner);
-    const reviewer = parseOrDefault(parsed.reviewer, preset.reviewer);
-    const verifier = parseOrDefault(parsed.verifier, preset.verifier);
-    const implSpec: AutoRoleSpec = parsed.implementer
-      ? parseRoleSpec(parsed.implementer)
-      : preset.implementer;
-    const implementer = resolveAutoImplementer(implSpec, findBinary);
-
-    if (planner.backend !== "api" || reviewer.backend !== "api" || verifier.backend !== "api") {
-      throw new Error(
-        "In v1, planner, reviewer, and verifier must use the built-in 'api:<model>' backend. Only --implementer uses a CLI backend.",
-      );
-    }
-    if (implementer.backend === "api") {
-      throw new Error(
-        "Implementer requires a coding CLI backend (codex, claude, agy, dsh, opencode, or auto), not 'api'.",
-      );
-    }
-
-    const taskText = parsed.taskFile
-      ? fs.readFileSync(path.resolve(opts.cwd, parsed.taskFile), "utf8").trim()
-      : parsed.task!.trim();
-    if (!taskText) {
-      throw new Error("Task description is empty.");
-    }
-
-    const baseline = captureGitBaseline(opts.cwd);
-    if (baseline.isGitRepo && baseline.dirtyTrackedFiles.length > 0) {
-      if (parsed.auto && !parsed.allowDirty) {
-        throw new Error(
-          `Preflight failed: repository has ${baseline.dirtyTrackedFiles.length} uncommitted tracked change(s). ` +
-            "Commit/stash them first or pass --allow-dirty (note: existing edits on modified files will appear in git diff during verification).",
-        );
-      }
-      opts.writeErr(
-        `Warning: repository has ${baseline.dirtyTrackedFiles.length} pre-existing modified tracked file(s); their diffs may appear during verification.\n`,
-      );
-    }
-
-    const roles: FlowRunRoles = { planner, reviewer, implementer, verifier };
-    if (parsed.dryRun) {
-      // Create temporary in-memory state for preflight validation without writing to disk
-      state = {
-        version: 1,
-        runId: "(dry-run)",
-        repoRoot: fs.realpathSync(opts.cwd),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        status: "running",
-        stage: "plan",
-        planRound: 1,
-        verifyRound: 0,
-        maxPlanRounds: parsed.maxPlanRounds,
-        maxVerifyRounds: parsed.maxVerifyRounds,
-        maxUsd: parsed.maxUsd ?? 2.0,
-        task: taskText,
-        preset: preset.name,
-        roles,
-        baseline,
-        costs: [],
-        totalEstimatedUsd: 0,
-      };
-      runDir = "(dry-run)";
-    } else {
-      pruneOldRuns(opts.aihubHome, opts.cwd);
-      const created = createFlowRun({
-        aihubHome: opts.aihubHome,
-        repoRoot: opts.cwd,
-        task: taskText,
-        preset: preset.name,
-        roles,
-        baseline,
-        maxPlanRounds: parsed.maxPlanRounds,
-        maxVerifyRounds: parsed.maxVerifyRounds,
-        maxUsd: parsed.maxUsd ?? 2.0,
-      });
-      runDir = created.runDir;
-      state = created.state;
-    }
-  }
-
-  // Preflight: verify Implementer CLI binary + bounded headless mode
-  const implBackend = state.roles.implementer.backend;
-  if (implBackend === "api") {
-    throw new Error("Implementer role cannot use 'api' backend.");
-  }
-  const implBin = findBinary(implBackend);
-  if (!implBin) {
-    throw new Error(
-      `Preflight failed: implementer CLI "${implBackend}" was not found on PATH. Install it or pick another --implementer.`,
-    );
-  }
-  if (parsed.auto && !parsed.interactiveImpl && !supportsBoundedHeadlessEdit(implBackend)) {
-    throw new Error(
-      `Preflight failed: "${implBackend}" has no verified bounded headless edit mode for --auto. Pass --interactive-impl or use --implementer codex / claude / agy.`,
-    );
-  }
-
-  // Preflight: verify all api models exist, are active, and support tool calling
-  const catalogue = await fetchModelsFn(target.apiOrigin);
-  validateApiRoleModel("planner", state.roles.planner, catalogue);
-  validateApiRoleModel("reviewer", state.roles.reviewer, catalogue);
-  validateApiRoleModel("verifier", state.roles.verifier, catalogue);
-
-  const repoLabel = state.baseline.isGitRepo
-    ? `${state.repoRoot} (${state.baseline.branch ?? "detached"}@${state.baseline.headSha ?? "no-commits"}, ${state.baseline.dirtyTrackedFiles.length === 0 ? "clean" : `${state.baseline.dirtyTrackedFiles.length} dirty`})`
-    : `${state.repoRoot} (not a git repo)`;
-
-  opts.writeOut(
-    [
-      `[preflight] gateway=${target.apiOrigin} · key=ok · repo=${repoLabel}`,
-      `            planner     = ${formatRoleSpec(state.roles.planner)}`,
-      `            reviewer    = ${formatRoleSpec(state.roles.reviewer)}`,
-      `            implementer = ${formatRoleSpec(state.roles.implementer)} · ${parsed.interactiveImpl ? "interactive TTY" : headlessPermissionSummary(implBackend)}`,
-      `            verifier    = ${formatRoleSpec(state.roles.verifier)}`,
-      `            controls    = maxUsd=$${state.maxUsd.toFixed(2)} · planRounds=${state.maxPlanRounds} · verifyRounds=${state.maxVerifyRounds} · verifyCmds=${parsed.auto ? (parsed.runVerify ? "auto (--run-verify)" : "skipped (pass --run-verify)") : "prompt per command"}`,
-      "",
-    ].join("\n"),
-  );
-
-  if (parsed.dryRun) {
-    opts.writeOut("Dry run passed — all models (with tool calling), credentials, and CLI binaries verified.\n");
-    return 0;
-  }
-
-  if (!parsed.auto && !opts.isTTY && !opts.askUser) {
-    throw new Error(
-      "Non-interactive terminal detected without --auto. Pass --auto to run unattended (add --run-verify if you also want plan verification commands executed).",
-    );
-  }
-
   let rl: readline.Interface | undefined;
   const askUser =
     opts.askUser ??
     (async (prompt: string) => {
       if (!rl) {
-        rl = readline.createInterface({
-          input: opts.stdin ?? process.stdin,
-          output: process.stdout,
-        });
+        rl = readline.createInterface({ input: opts.stdin ?? process.stdin, output: process.stdout });
       }
       return rl.question(prompt);
     });
 
   try {
+    let runDir: string;
+    let state: FlowState;
+    let roleSources: ResolvedFlowRoles["sources"] = {
+      planner: "preset",
+      reviewer: "preset",
+      implementer: "preset",
+      verifier: "preset",
+    };
+    let catalogue: Map<string, CatalogueModelInfo> | undefined;
+
+    if (parsed.mode === "resume") {
+      const loaded = resolveRunForResume(opts.aihubHome, opts.cwd, parsed.resumeTarget ?? "--last");
+      runDir = loaded.runDir;
+      state = loaded.state;
+      if (parsed.maxUsd !== undefined) {
+        state.maxUsd = parsed.maxUsd;
+        writeRunState(runDir, state);
+      }
+    } else {
+      const userCfg = loadUserConfig(opts.aihubHome);
+      const resolved = resolveFlowRolesWithSources({
+        cliPreset: parsed.preset,
+        cliPlanner: parsed.planner,
+        cliReviewer: parsed.reviewer,
+        cliImplementer: parsed.implementer,
+        cliVerifier: parsed.verifier,
+        savedFlow: userCfg.flow,
+        findBinary,
+      });
+      let roles: FlowRunRoles = resolved.roles;
+      roleSources = resolved.sources;
+
+      if (parsed.pick) {
+        catalogue = await fetchModelsFn(target.apiOrigin);
+        const picked = await runFlowModelPicker({
+          aihubHome: opts.aihubHome,
+          currentRoles: roles,
+          catalogue,
+          findBinary,
+          askUser,
+          writeOut: opts.writeOut,
+        });
+        roles = picked.roles;
+        const src: RoleSource = picked.saved ? "config" : "flag";
+        roleSources = { planner: src, reviewer: src, implementer: src, verifier: src };
+      }
+
+      const taskText = parsed.taskFile
+        ? fs.readFileSync(path.resolve(opts.cwd, parsed.taskFile), "utf8").trim()
+        : parsed.task!.trim();
+      if (!taskText) {
+        throw new Error("Task description is empty.");
+      }
+
+      const baseline = captureGitBaseline(opts.cwd);
+      if (baseline.isGitRepo && baseline.dirtyTrackedFiles.length > 0) {
+        if (parsed.auto && !parsed.allowDirty) {
+          throw new Error(
+            `Preflight failed: repository has ${baseline.dirtyTrackedFiles.length} uncommitted tracked change(s). ` +
+              "Commit/stash them first or pass --allow-dirty (note: existing edits on modified files will appear in git diff during verification).",
+          );
+        }
+        opts.writeErr(
+          `Warning: repository has ${baseline.dirtyTrackedFiles.length} pre-existing modified tracked file(s); their diffs may appear during verification.\n`,
+        );
+      }
+
+      if (parsed.dryRun) {
+        state = {
+          version: 1,
+          runId: "(dry-run)",
+          repoRoot: fs.realpathSync(opts.cwd),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          status: "running",
+          stage: "plan",
+          planRound: 1,
+          verifyRound: 0,
+          maxPlanRounds: parsed.maxPlanRounds,
+          maxVerifyRounds: parsed.maxVerifyRounds,
+          maxUsd: parsed.maxUsd ?? 2.0,
+          task: taskText,
+          preset: resolved.presetName,
+          roles,
+          baseline,
+          costs: [],
+          totalEstimatedUsd: 0,
+        };
+        runDir = "(dry-run)";
+      } else {
+        pruneOldRuns(opts.aihubHome, opts.cwd);
+        const created = createFlowRun({
+          aihubHome: opts.aihubHome,
+          repoRoot: opts.cwd,
+          task: taskText,
+          preset: resolved.presetName,
+          roles,
+          baseline,
+          maxPlanRounds: parsed.maxPlanRounds,
+          maxVerifyRounds: parsed.maxVerifyRounds,
+          maxUsd: parsed.maxUsd ?? 2.0,
+        });
+        runDir = created.runDir;
+        state = created.state;
+      }
+    }
+
+    // Preflight: verify Implementer CLI binary + bounded headless mode
+    const implBackend = state.roles.implementer.backend;
+    if (implBackend === "api") {
+      throw new Error("Implementer role cannot use 'api' backend.");
+    }
+    const implBin = findBinary(implBackend);
+    if (!implBin) {
+      throw new Error(
+        `Preflight failed: implementer CLI "${implBackend}" was not found on PATH. Install it or pick another --implementer.`,
+      );
+    }
+    if (parsed.auto && !parsed.interactiveImpl && !supportsBoundedHeadlessEdit(implBackend)) {
+      throw new Error(
+        `Preflight failed: "${implBackend}" has no verified bounded headless edit mode for --auto. Pass --interactive-impl or use --implementer codex / claude / agy.`,
+      );
+    }
+
+    // Preflight: verify all api models exist, are active, and support tool calling
+    if (!catalogue) {
+      catalogue = await fetchModelsFn(target.apiOrigin);
+    }
+    validateApiRoleModel("planner", state.roles.planner, catalogue);
+    validateApiRoleModel("reviewer", state.roles.reviewer, catalogue);
+    validateApiRoleModel("verifier", state.roles.verifier, catalogue);
+
+    const repoLabel = state.baseline.isGitRepo
+      ? `${state.repoRoot} (${state.baseline.branch ?? "detached"}@${state.baseline.headSha ?? "no-commits"}, ${state.baseline.dirtyTrackedFiles.length === 0 ? "clean" : `${state.baseline.dirtyTrackedFiles.length} dirty`})`
+      : `${state.repoRoot} (not a git repo)`;
+
+    const srcTag = (s: RoleSource) => (parsed.mode === "resume" ? "(resumed)" : `(${s})`);
+
+    opts.writeOut(
+      [
+        `[preflight] gateway=${target.apiOrigin} · key=ok · repo=${repoLabel}`,
+        `            planner     = ${formatRoleSpec(state.roles.planner)} ${srcTag(roleSources.planner)}`,
+        `            reviewer    = ${formatRoleSpec(state.roles.reviewer)} ${srcTag(roleSources.reviewer)}`,
+        `            implementer = ${formatRoleSpec(state.roles.implementer)} ${srcTag(roleSources.implementer)} · ${parsed.interactiveImpl ? "interactive TTY" : headlessPermissionSummary(implBackend)}`,
+        `            verifier    = ${formatRoleSpec(state.roles.verifier)} ${srcTag(roleSources.verifier)}`,
+        `            controls    = maxUsd=$${state.maxUsd.toFixed(2)} · planRounds=${state.maxPlanRounds} · verifyRounds=${state.maxVerifyRounds} · verifyCmds=${parsed.auto ? (parsed.runVerify ? "auto (--run-verify)" : "skipped (pass --run-verify)") : "prompt per command"}`,
+        "",
+      ].join("\n"),
+    );
+
+    if (parsed.dryRun) {
+      opts.writeOut("Dry run passed — all models (with tool calling), credentials, and CLI binaries verified.\n");
+      return 0;
+    }
+
+    if (!parsed.auto && !opts.isTTY && !opts.askUser) {
+      throw new Error(
+        "Non-interactive terminal detected without --auto. Pass --auto to run unattended (add --run-verify if you also want plan verification commands executed).",
+      );
+    }
+
     const result = await runFlowEngine({
       runDir,
       state,

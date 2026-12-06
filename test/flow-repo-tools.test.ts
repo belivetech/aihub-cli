@@ -120,4 +120,32 @@ describe("flow repo-tools: security & read-only behavior", () => {
     expect(log).toContain("initial");
     expect(log).not.toContain("never_leak_me");
   });
+
+  it("uses git ls-files (skipping gitignored .venv/vendor) and reports truncation on capped search", () => {
+    const repo = mkTmp("tools-trunc-");
+    initRepo(repo);
+    fs.writeFileSync(path.join(repo, ".gitignore"), ".venv/\nvendor/\n");
+    fs.mkdirSync(path.join(repo, ".venv"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".venv", "pkg.py"), "NEEDLE_IN_VENV\n");
+    fs.mkdirSync(path.join(repo, "pkg"), { recursive: true });
+    for (let i = 1; i <= 5; i++) {
+      fs.writeFileSync(path.join(repo, "pkg", `f${i}.ts`), `export const f${i} = ${i};\n`);
+    }
+    fs.writeFileSync(path.join(repo, "pkg", "z_last.ts"), "export const TARGET_TOKEN = 'found';\n");
+
+    // 1. Gitignored .venv must be skipped cleanly
+    const fullTools = createRepoToolset(repo);
+    const listed = fullTools.execute("list_files", {});
+    expect(listed).not.toContain(".venv/pkg.py");
+    expect(listed).toContain("pkg/z_last.ts");
+
+    // 2. When search hits maxSearchFiles cap before reaching z_last.ts, it must report TRUNCATED
+    const cappedTools = createRepoToolset(repo, [], { maxSearchFiles: 3 });
+    const res = cappedTools.execute("search_text", { query: "TARGET_TOKEN" });
+    expect(res).toContain("TRUNCATED");
+    expect(res).toContain("within the first 3 files");
+
+    const cappedList = cappedTools.execute("list_files", { max_results: 3 });
+    expect(cappedList).toContain("TRUNCATED");
+  });
 });
