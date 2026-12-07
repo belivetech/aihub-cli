@@ -1,19 +1,38 @@
 import fs from "node:fs";
 import path from "node:path";
+import { getPreset, parseRoleSpec } from "./flow/spec.js";
 
 export type ConfigHarnessName = "claude" | "codex" | "dsh" | "opencode" | "agy";
+export type FlowConfigField = "preset" | "planner" | "reviewer" | "implementer" | "verifier";
 
 export interface HarnessDefaults {
   model?: string;
   effort?: string;
 }
 
+export interface FlowDefaults {
+  preset?: string;
+  planner?: string;
+  reviewer?: string;
+  implementer?: string;
+  verifier?: string;
+}
+
 export interface UserConfig {
   defaults: Partial<Record<ConfigHarnessName, HarnessDefaults>>;
+  flow?: FlowDefaults;
 }
 
 const ALL_HARNESSES: readonly ConfigHarnessName[] = ["claude", "codex", "dsh", "opencode", "agy"];
 const VALID_HARNESSES = new Set<ConfigHarnessName>(ALL_HARNESSES);
+const ALL_FLOW_FIELDS: readonly FlowConfigField[] = [
+  "preset",
+  "planner",
+  "reviewer",
+  "implementer",
+  "verifier",
+];
+const VALID_FLOW_FIELDS = new Set<FlowConfigField>(ALL_FLOW_FIELDS);
 const EFFORT_HARNESSES = new Set<ConfigHarnessName>(["claude", "codex", "dsh", "agy"]);
 const VALID_CLAUDE_EFFORTS = new Set(["low", "medium", "high", "max"]);
 const VALID_STD_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
@@ -55,7 +74,15 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
       // "model": "gemini-4-argon-medium",
       // "effort": "medium"
     }
-  }
+  },
+  // Optional defaults for 'aihub flow' (override with --preset / --planner / --reviewer / --implementer / --verifier)
+  // "flow": {
+  //   "preset": "balanced",
+  //   "planner": "api:anthropic/claude-opus-5-5",
+  //   "reviewer": "api:openai/gpt-6.2-sol",
+  //   "implementer": "auto",
+  //   "verifier": "api:google/gemini-4-argon"
+  // }
 }
 `;
 
@@ -121,28 +148,65 @@ export function stripJsonc(raw: string): string {
   return out.replace(/,\s*([}\]])/g, "$1");
 }
 
-function parseConfigKey(rawKey: string): { harness: ConfigHarnessName; field: "model" | "effort" } {
+type ParsedConfigKey =
+  | { kind: "harness"; harness: ConfigHarnessName; field: "model" | "effort" }
+  | { kind: "flow"; field: FlowConfigField };
+
+function parseConfigKey(rawKey: string): ParsedConfigKey {
   const parts = rawKey.trim().split(".");
   if (parts.length !== 2) {
     throw new Error(
-      `Invalid config key "${rawKey}". Expected "<harness>.model" or "<harness>.effort" (harnesses: claude, codex, dsh, opencode, agy).`,
+      `Invalid config key "${rawKey}". Expected "<harness>.model", "<harness>.effort", or "flow.<preset|planner|reviewer|implementer|verifier>".`,
     );
   }
-  const [rawHarness, rawField] = parts as [string, string];
-  if (!VALID_HARNESSES.has(rawHarness as ConfigHarnessName)) {
+  const [rawScope, rawField] = parts as [string, string];
+  if (rawScope === "flow") {
+    if (!VALID_FLOW_FIELDS.has(rawField as FlowConfigField)) {
+      throw new Error(
+        `Unknown flow config field "${rawField}" in "${rawKey}". Expected one of: ${ALL_FLOW_FIELDS.join(", ")}.`,
+      );
+    }
+    return { kind: "flow", field: rawField as FlowConfigField };
+  }
+  if (!VALID_HARNESSES.has(rawScope as ConfigHarnessName)) {
     throw new Error(
-      `Unknown harness "${rawHarness}" in config key "${rawKey}". Expected one of: claude, codex, dsh, opencode, agy.`,
+      `Unknown harness "${rawScope}" in config key "${rawKey}". Expected one of: claude, codex, dsh, opencode, agy, flow.`,
     );
   }
-  const harness = rawHarness as ConfigHarnessName;
+  const harness = rawScope as ConfigHarnessName;
   if (rawField !== "model" && rawField !== "effort") {
     throw new Error(`Unknown config field "${rawField}" in "${rawKey}". Expected "model" or "effort".`);
   }
   if (rawField === "effort" && !EFFORT_HARNESSES.has(harness)) {
     throw new Error(`"${harness}.effort" is not supported. Effort defaults apply to: claude, codex, dsh, agy.`);
   }
-  return { harness, field: rawField };
+  return { kind: "harness", harness, field: rawField };
 }
+
+function validateFlowConfigValue(field: FlowConfigField, rawValue: string): string {
+  const value = rawValue.trim();
+  if (!value || CONTROL_CHAR_RE_CONFIG.test(value) || /\s/.test(value)) {
+    throw new Error(`Invalid value for "flow.${field}": must be a non-empty token with no whitespace.`);
+  }
+  if (field === "preset") {
+    getPreset(value);
+    return value.toLowerCase();
+  }
+  const spec = parseRoleSpec(value);
+  if (field !== "implementer") {
+    if (spec.backend === "auto") {
+      throw new Error(`Invalid value "${value}" for "flow.${field}": "auto" is only valid for flow.implementer.`);
+    }
+    if (spec.backend !== "api") {
+      throw new Error(`Invalid value "${value}" for "flow.${field}": v1 requires an "api:<model>" spec.`);
+    }
+  } else if (spec.backend === "api") {
+    throw new Error(`Invalid value "${value}" for "flow.implementer": requires a CLI backend or "auto", not "api".`);
+  }
+  return value;
+}
+
+const CONTROL_CHAR_RE_CONFIG = CONTROL_CHAR_REGEX;
 
 function validateConfigValue(harness: ConfigHarnessName, field: "model" | "effort", rawValue: string): string {
   const value = rawValue.trim();
@@ -203,7 +267,26 @@ export function loadUserConfig(aihubHome: string): UserConfig {
       }
     }
   }
-  return { defaults };
+  const rawFlow = (parsed as { flow?: unknown }).flow;
+  let flow: FlowDefaults | undefined;
+  if (rawFlow && typeof rawFlow === "object" && !Array.isArray(rawFlow)) {
+    const rec = rawFlow as Record<string, unknown>;
+    const flowEntry: FlowDefaults = {};
+    for (const field of ALL_FLOW_FIELDS) {
+      if (rec[field] === undefined) continue;
+      if (typeof rec[field] === "string") {
+        const trimmed = rec[field].trim();
+        if (trimmed.length > 0) flowEntry[field] = trimmed;
+      } else {
+        // Keep a stringified marker so preflight fails clearly naming flow.<field>
+        flowEntry[field] = String(rec[field]);
+      }
+    }
+    if (Object.keys(flowEntry).length > 0) {
+      flow = flowEntry;
+    }
+  }
+  return flow ? { defaults, flow } : { defaults };
 }
 
 function writeRawConfigAtomically(aihubHome: string, content: string, targetPath?: string): string {
@@ -227,10 +310,46 @@ export function initUserConfigFile(aihubHome: string, force = false): { path: st
   return { path: filePath, created: true };
 }
 
-export function setUserConfigKey(aihubHome: string, rawKey: string, rawValue: string): string {
-  const { harness, field } = parseConfigKey(rawKey);
-  const value = validateConfigValue(harness, field, rawValue);
+function serializeUserConfig(cfg: UserConfig): string {
+  const out: Record<string, unknown> = { defaults: cfg.defaults };
+  if (cfg.flow && Object.keys(cfg.flow).length > 0) {
+    out.flow = cfg.flow;
+  }
+  return JSON.stringify(out, null, 2) + "\n";
+}
+
+export function saveFlowDefaults(aihubHome: string, flowDefaults: FlowDefaults): string {
   const current = loadUserConfig(aihubHome);
+  const cleaned: FlowDefaults = {};
+  for (const field of ALL_FLOW_FIELDS) {
+    const val = flowDefaults[field];
+    if (val !== undefined && val.trim().length > 0) {
+      cleaned[field] = validateFlowConfigValue(field, val);
+    }
+  }
+  const next: UserConfig =
+    Object.keys(cleaned).length > 0
+      ? { defaults: current.defaults, flow: { ...(current.flow ?? {}), ...cleaned } }
+      : { defaults: current.defaults };
+  return writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
+}
+
+export function setUserConfigKey(aihubHome: string, rawKey: string, rawValue: string): string {
+  const parsedKey = parseConfigKey(rawKey);
+  const current = loadUserConfig(aihubHome);
+  if (parsedKey.kind === "flow") {
+    const value = validateFlowConfigValue(parsedKey.field, rawValue);
+    const next: UserConfig = {
+      defaults: current.defaults,
+      flow: {
+        ...(current.flow ?? {}),
+        [parsedKey.field]: value,
+      },
+    };
+    return writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
+  }
+  const { harness, field } = parsedKey;
+  const value = validateConfigValue(harness, field, rawValue);
   const next: UserConfig = {
     defaults: {
       ...current.defaults,
@@ -239,13 +358,26 @@ export function setUserConfigKey(aihubHome: string, rawKey: string, rawValue: st
         [field]: value,
       },
     },
+    ...(current.flow ? { flow: current.flow } : {}),
   };
-  return writeRawConfigAtomically(aihubHome, JSON.stringify(next, null, 2) + "\n");
+  return writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
 }
 
 export function unsetUserConfigKey(aihubHome: string, rawKey: string): boolean {
-  const { harness, field } = parseConfigKey(rawKey);
+  const parsedKey = parseConfigKey(rawKey);
   const current = loadUserConfig(aihubHome);
+  if (parsedKey.kind === "flow") {
+    if (!current.flow || current.flow[parsedKey.field] === undefined) return false;
+    const nextFlow: FlowDefaults = { ...current.flow };
+    delete nextFlow[parsedKey.field];
+    const next: UserConfig =
+      Object.keys(nextFlow).length > 0
+        ? { defaults: current.defaults, flow: nextFlow }
+        : { defaults: current.defaults };
+    writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
+    return true;
+  }
+  const { harness, field } = parsedKey;
   const existing = current.defaults[harness];
   if (!existing || existing[field] === undefined) return false;
   const updatedHarness: HarnessDefaults = { ...existing };
@@ -256,7 +388,10 @@ export function unsetUserConfigKey(aihubHome: string, rawKey: string): boolean {
   } else {
     nextDefaults[harness] = updatedHarness;
   }
-  writeRawConfigAtomically(aihubHome, JSON.stringify({ defaults: nextDefaults }, null, 2) + "\n");
+  const next: UserConfig = current.flow
+    ? { defaults: nextDefaults, flow: current.flow }
+    : { defaults: nextDefaults };
+  writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
   return true;
 }
 
@@ -299,6 +434,14 @@ export function runConfigCommand(opts: RunConfigOptions): number {
     write(`${"-".repeat(header.length)}\n`);
     for (const r of rows) {
       write(`${r.harness.padEnd(hW)}  ${r.model.padEnd(mW)}  ${r.effort.padEnd(eW)}  ${r.source}\n`);
+    }
+    if (cfg.flow && Object.keys(cfg.flow).length > 0) {
+      write(`\nFlow defaults (${path.basename(filePath)}):\n`);
+      for (const field of ALL_FLOW_FIELDS) {
+        if (cfg.flow[field] !== undefined) {
+          write(`  flow.${field.padEnd(12)} ${cfg.flow[field]}\n`);
+        }
+      }
     }
     return 0;
   }

@@ -9,6 +9,7 @@ import { buildCodexInvocation, detectCodexSupportsNoDaemon } from "./adapters/co
 import { buildDshInvocation } from "./adapters/dsh.js";
 import { buildOpenCodeInvocation } from "./adapters/opencode.js";
 import { resolveBinaryOnPath, runDoctor } from "./commands/doctor.js";
+import { runFlowCommand } from "./commands/flow.js";
 import { runModels } from "./commands/models.js";
 import { runSetup } from "./commands/setup.js";
 import { runUpdate } from "./commands/update.js";
@@ -51,6 +52,7 @@ Usage:
   aihub doctor   [--base-url <origin>] [--smoke]
   aihub models   [<search>] [--base-url <origin>] [--json]
   aihub config   [show | init [--force] | set <harness>.model <id> | set <harness>.effort <level> | unset <key>]
+  aihub flow     ["<task>" | models | resume [--last|<id>] | presets] [--preset balanced|thorough] [--pick] [--auto] [--run-verify] [--max-usd <n>]
   aihub update   [--check]
   aihub claude   [--base-url <origin>] [--model <id>] [--effort low|medium|high|max] [<claude args...>]
   aihub codex    [--base-url <origin>] [--model <id>] [--effort low|medium|high|xhigh] [<codex args...>]
@@ -94,6 +96,7 @@ interface ParsedCommandLine {
     | "doctor"
     | "models"
     | "config"
+    | "flow"
     | "update"
     | "claude"
     | "codex"
@@ -162,6 +165,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         arg === "doctor" ||
         arg === "models" ||
         arg === "config" ||
+        arg === "flow" ||
         arg === "update" ||
         arg === "claude" ||
         arg === "codex" ||
@@ -252,6 +256,11 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
       if (arg === "--help" || arg === "-h") {
         return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
+      forwardedArgs.push(...argv.slice(i));
+      break;
+    }
+
+    if (command === "flow") {
       forwardedArgs.push(...argv.slice(i));
       break;
     }
@@ -398,6 +407,20 @@ export async function runCli(argv: readonly string[], deps: RunCliDeps = {}): Pr
         aihubHome,
         args: parsed.forwardedArgs,
         writeOut: writeStdout,
+      });
+    }
+
+    if (parsed.command === "flow") {
+      return await runFlowCommand(parsed.forwardedArgs, {
+        aihubHome,
+        homeDir,
+        cwd,
+        parentEnv: env,
+        targetOverride: parsed.baseUrl || parsed.env ? target : undefined,
+        isTTY,
+        stdin: deps.stdin,
+        writeOut: writeStdout,
+        writeErr: writeStderr,
       });
     }
 
