@@ -57,9 +57,20 @@ const MOCK_CATALOGUE = new Map<string, CatalogueModelInfo>([
     "google/gemini-4-hydrogen",
     {
       id: "google/gemini-4-hydrogen",
-      supportsTools: false,
+      supportsTools: true,
+      supportsReasoningEffort: true,
       retiringOn: null,
       pricing: { promptPerToken: 0.0000015, completionPerToken: 0.0000075 },
+    },
+  ],
+  [
+    "example/no-tools-model",
+    {
+      id: "example/no-tools-model",
+      supportsTools: false,
+      supportsReasoningEffort: false,
+      retiringOn: null,
+      pricing: { promptPerToken: 0.000001, completionPerToken: 0.000002 },
     },
   ],
 ]);
@@ -82,7 +93,8 @@ describe("aihub flow CLI command & preflight", () => {
     const presetsOut = out.join("");
     expect(presetsOut).toContain("balanced");
     expect(presetsOut).toContain("thorough");
-    expect(presetsOut).toContain("google/gemini-4-argon");
+    expect(presetsOut).toContain("google/gemini-4-hydrogen@medium");
+    expect(presetsOut).toContain("anthropic/claude-fable-5-2@high");
     expect(presetsOut).not.toContain("gemini-4-carbon");
   });
 
@@ -105,13 +117,16 @@ describe("aihub flow CLI command & preflight", () => {
     });
     expect(code).toBe(0);
     expect(out.join("")).toContain("Dry run passed");
+    expect(out.join("")).toContain("key=present (");
+    expect(out.join("")).not.toContain("key=ok");
+    expect(out.join("")).toContain("via aihub codex");
     expect(out.join("")).toContain("workspace-write");
     // Dry run must not create ~/.aihub/runs
     expect(fs.existsSync(path.join(aihubHome, "runs"))).toBe(false);
 
-    // Reject tools=False model (google/gemini-4-hydrogen)
+    // Reject tools=False model (example/no-tools-model)
     await expect(
-      runFlowCommand(["Add feature", "--verifier", "api:google/gemini-4-hydrogen", "--dry-run"], {
+      runFlowCommand(["Add feature", "--verifier", "api:example/no-tools-model", "--dry-run"], {
         aihubHome,
         homeDir: aihubHome,
         cwd: repo,
@@ -226,7 +241,7 @@ describe("aihub flow CLI command & preflight", () => {
     const text = out.join("");
     expect(text).toContain("planner     = api:openai/gpt-6.2-sol (flag)");
     expect(text).toContain("reviewer    = api:openai/gpt-6.2-sol (config)");
-    expect(text).toContain("verifier    = api:anthropic/claude-fable-5-2 (preset)");
+    expect(text).toContain("verifier    = api:anthropic/claude-fable-5-2@high (preset)");
 
     // Unset flow key preserves defaults
     expect(unsetUserConfigKey(aihubHome, "flow.reviewer")).toBe(true);
@@ -304,13 +319,14 @@ describe("aihub flow CLI command & preflight", () => {
       }),
     ).rejects.toThrow(/Cannot combine --pick with --auto/i);
 
-    // 2. Direct picker test: filter by substring, keep current via Enter, trigger same-family warning, save=yes
+    // 2. Direct picker test: filter by substring, keep current via Enter, pick implementer from catalogue list, trigger same-family warning, save=yes
     const answers = [
       "", // planner: Enter keeps anthropic/claude-opus-5-5
       "sonnet", // reviewer: filter by 'sonnet'
       "1", // reviewer: pick anthropic/claude-sonnet-5-5 (same family as planner -> warning!)
       "", // implementer CLI: Enter keeps codex
-      "", // implementer model: Enter keeps default
+      "gpt-6.2", // implementer model: filter live catalogue list
+      "1", // implementer model: pick openai/gpt-6.2-sol from catalogue
       "medium", // implementer effort -> medium
       "deepseek", // verifier: filter by 'deepseek'
       "1", // verifier: pick deepseek/deepseek-v4-pro
@@ -321,10 +337,10 @@ describe("aihub flow CLI command & preflight", () => {
     const pickRes = await runFlowModelPicker({
       aihubHome,
       currentRoles: {
-        planner: { backend: "api", model: "anthropic/claude-opus-5-5" },
-        reviewer: { backend: "api", model: "openai/gpt-6.2-sol" },
-        implementer: { backend: "codex", model: "openai/gpt-6.2-sol", effort: "low" },
-        verifier: { backend: "api", model: "google/gemini-4-argon" },
+        planner: { backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" },
+        reviewer: { backend: "api", model: "openai/gpt-6.2-sol", effort: "medium" },
+        implementer: { backend: "codex", model: "openai/gpt-6.2-sol", effort: "medium" },
+        verifier: { backend: "api", model: "google/gemini-4-hydrogen", effort: "medium" },
       },
       catalogue: cat,
       findBinary: (bin) => (bin === "codex" ? "/opt/homebrew/bin/codex" : null),
@@ -335,18 +351,43 @@ describe("aihub flow CLI command & preflight", () => {
     expect(pickRes.saved).toBe(true);
     expect(pickRes.roles.planner.model).toBe("anthropic/claude-opus-5-5");
     expect(pickRes.roles.reviewer.model).toBe("anthropic/claude-sonnet-5-5");
-    expect(pickRes.roles.implementer.effort).toBe("medium");
+    expect(pickRes.roles.implementer).toEqual({ backend: "codex", model: "openai/gpt-6.2-sol", effort: "medium" });
     expect(pickRes.roles.verifier.model).toBe("deepseek/deepseek-v4-pro");
     expect(pickRes.warnings.some((w) => w.includes("same model family"))).toBe(true);
     // Excluded tools=False model from picker list
-    expect(out.join("")).not.toContain("gemini-4-hydrogen");
+    expect(out.join("")).not.toContain("example/no-tools-model");
 
     const savedCfg = loadUserConfig(aihubHome);
-    expect(savedCfg.flow?.reviewer).toBe("api:anthropic/claude-sonnet-5-5");
-    expect(savedCfg.flow?.verifier).toBe("api:deepseek/deepseek-v4-pro");
+    expect(savedCfg.flow?.reviewer).toBe("api:anthropic/claude-sonnet-5-5@medium");
+    expect(savedCfg.flow?.verifier).toBe("api:deepseek/deepseek-v4-pro@medium");
     expect(savedCfg.flow?.implementer).toBe("codex:openai/gpt-6.2-sol@medium");
 
-    // 3. `--pick --dry-run` with save=no applies to this run only and does NOT overwrite saved config
+    // 3. Picker warns on unknown custom implementer model ID and lets user retry from list
+    const typoAnswers = [
+      "", // planner keep
+      "", // reviewer keep
+      "", // impl CLI keep
+      "openai/typo-model-999", // unknown author/slug -> warning
+      "n", // decline using typo
+      "", // keep current instead
+      "", // effort keep
+      "", // verifier keep
+      "n", // do not save
+    ];
+    let typoIdx = 0;
+    const typoOut: string[] = [];
+    const typoRes = await runFlowModelPicker({
+      aihubHome,
+      currentRoles: pickRes.roles,
+      catalogue: cat,
+      findBinary: (bin) => (bin === "codex" ? "/opt/homebrew/bin/codex" : null),
+      askUser: async () => typoAnswers[typoIdx++] ?? "",
+      writeOut: (s) => typoOut.push(s),
+    });
+    expect(typoOut.join("")).toContain('Warning: "openai/typo-model-999" was not found');
+    expect(typoRes.roles.implementer.model).toBe("openai/gpt-6.2-sol");
+
+    // 4. `--pick --dry-run` with save=no applies to this run only and does NOT overwrite saved config
     const noSaveAnswers = [
       "gpt-6.2", // planner filter
       "1", // pick openai/gpt-6.2-sol
@@ -372,8 +413,8 @@ describe("aihub flow CLI command & preflight", () => {
       askUser: async () => noSaveAnswers[nsIdx++] ?? "",
     });
     expect(code).toBe(0);
-    expect(nsOut.join("")).toContain("planner     = api:openai/gpt-6.2-sol (flag)");
+    expect(nsOut.join("")).toContain("planner     = api:openai/gpt-6.2-sol@medium (flag)");
     // Config still has the previous saved planner (not overwritten)
-    expect(loadUserConfig(aihubHome).flow?.planner).toBe("api:anthropic/claude-opus-5-5");
+    expect(loadUserConfig(aihubHome).flow?.planner).toBe("api:anthropic/claude-opus-5-5@medium");
   });
 });

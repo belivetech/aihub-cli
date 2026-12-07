@@ -45,22 +45,23 @@ describe("flow spec: role parsing & presets", () => {
     expect(() => parseRoleSpec("api:model with spaces")).toThrow(/whitespace/i);
   });
 
-  it("exposes live-verified balanced and thorough presets without gemini-4-carbon or hydrogen", () => {
+  it("exposes live-verified balanced (medium) and thorough (high) presets using gemini-4-hydrogen", () => {
     expect(Object.keys(BUILTIN_PRESETS).sort()).toEqual(["balanced", "thorough"]);
     const balanced = getPreset("balanced");
-    expect(balanced.planner.model).toBe("anthropic/claude-opus-5-5");
-    expect(balanced.reviewer.model).toBe("openai/gpt-6.2-sol");
-    expect(balanced.verifier.model).toBe("google/gemini-4-argon");
-    expect(balanced.implementer.backend).toBe("auto");
+    expect(balanced.planner).toEqual({ backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" });
+    expect(balanced.reviewer).toEqual({ backend: "api", model: "openai/gpt-6.2-sol", effort: "medium" });
+    expect(balanced.verifier).toEqual({ backend: "api", model: "google/gemini-4-hydrogen", effort: "medium" });
+    expect(balanced.implementer).toEqual({ backend: "auto" });
 
     const thorough = getPreset("thorough");
-    expect(thorough.planner.model).toBe("anthropic/claude-opus-5-5");
-    expect(thorough.reviewer.model).toBe("openai/gpt-6-astra");
-    expect(thorough.verifier.model).toBe("anthropic/claude-fable-5-2");
+    expect(thorough.planner).toEqual({ backend: "api", model: "anthropic/claude-opus-5-5", effort: "high" });
+    expect(thorough.reviewer).toEqual({ backend: "api", model: "openai/gpt-6-astra", effort: "high" });
+    expect(thorough.verifier).toEqual({ backend: "api", model: "anthropic/claude-fable-5-2", effort: "high" });
+    expect(thorough.implementer).toEqual({ backend: "auto", effort: "high" });
     expect(() => getPreset("fast")).toThrow(/unknown preset/i);
   });
 
-  it("resolves auto implementer in priority order codex -> claude -> opencode -> dsh -> agy", () => {
+  it("resolves auto implementer in priority order and inherits saved config.jsonc harness defaults", () => {
     const resolved = resolveAutoImplementer(
       { backend: "auto", effort: "high" },
       (bin) => (bin === "claude" || bin === "agy" ? `/usr/local/bin/${bin}` : null),
@@ -71,6 +72,7 @@ describe("flow spec: role parsing & presets", () => {
       effort: "high",
     });
 
+    // Unconfigured balanced auto defaults codex to medium
     const codexResolved = resolveAutoImplementer(
       { backend: "auto" },
       (bin) => (bin === "codex" ? "/opt/homebrew/bin/codex" : null),
@@ -78,7 +80,44 @@ describe("flow spec: role parsing & presets", () => {
     expect(codexResolved).toEqual({
       backend: "codex",
       model: "openai/gpt-6.2-sol",
-      effort: "low",
+      effort: "medium",
+    });
+
+    // Saved defaults.codex inherited on auto, while auto@high forces effort=high and keeps saved model
+    const savedDefaults = { codex: { model: "openai/gpt-6-astra", effort: "xhigh" } };
+    expect(
+      resolveAutoImplementer(
+        { backend: "auto" },
+        (bin) => (bin === "codex" ? "/opt/homebrew/bin/codex" : null),
+        savedDefaults,
+      ),
+    ).toEqual({
+      backend: "codex",
+      model: "openai/gpt-6-astra",
+      effort: "xhigh",
+    });
+    expect(
+      resolveAutoImplementer(
+        { backend: "auto", effort: "high" },
+        (bin) => (bin === "codex" ? "/opt/homebrew/bin/codex" : null),
+        savedDefaults,
+      ),
+    ).toEqual({
+      backend: "codex",
+      model: "openai/gpt-6-astra",
+      effort: "high",
+    });
+
+    // claude maps auto@xhigh -> max
+    expect(
+      resolveAutoImplementer(
+        { backend: "auto", effort: "xhigh" },
+        (bin) => (bin === "claude" ? "/usr/local/bin/claude" : null),
+      ),
+    ).toEqual({
+      backend: "claude",
+      model: "anthropic/claude-opus-5-5",
+      effort: "max",
     });
 
     expect(() => resolveAutoImplementer({ backend: "auto" }, () => null)).toThrow(

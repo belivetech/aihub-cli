@@ -82,18 +82,56 @@ You can also set `AIHUB_BASE_URL` in the environment to override the gateway ori
 Run a deterministic **Plan → Plan Review ↔ Revise → Implement → Independent Verify** pipeline mixing Claude, GPT/Codex, Gemini, DeepSeek, Qwen, and GLM through your single BeLive AI Hub key:
 
 ```bash
+aihub flow presets                                   # inspect built-in presets and effort levels
 aihub flow models                                    # interactive picker for saved defaults
 aihub flow "Add rate limiting to POST /v1/export"
 aihub flow "Refactor auth middleware" --preset thorough --max-usd 5
 aihub flow "Fix pagination" --pick                   # pick models for this run (optional save)
-aihub config set flow.reviewer api:qwen/qwen3.8-max  # save individual role defaults
+aihub flow "Test preflight" --dry-run                # check resolved models, tools, CLIs ($0 spend)
 aihub flow resume --last
 ```
 
-- **Hybrid execution:** Planner, Plan Reviewer, and Verifier use `aihub`'s built-in read-only `api` backend (zero extra CLI installs; preflight checks that each model declares `"tools"` in `/api/v1/models`). Implementer delegates to an installed coding CLI (`codex`, `claude`, `agy`, or interactive `dsh`/`opencode`).
-- **Saved defaults & precedence:** Save defaults via `aihub flow models` or `aihub config set flow.<preset|planner|reviewer|implementer|verifier> <value>`. Precedence per role is **CLI flag > saved role > saved preset > built-in `balanced`**, printed in preflight as `(flag)`, `(config)`, or `(preset)`.
+### Built-in presets (`--preset balanced` | `--preset thorough`)
+
+| Preset | Planner (`api:`) | Reviewer (`api:`) | Implementer (`auto` via `aihub` adapter) | Verifier (`api:`) |
+| --- | --- | --- | --- | --- |
+| `balanced` *(default)* | `anthropic/claude-opus-5-5@medium` | `openai/gpt-6.2-sol@medium` | `auto` (`medium` default; inherits `config.jsonc`) | `google/gemini-4-hydrogen@medium` |
+| `thorough` | `anthropic/claude-opus-5-5@high` | `openai/gpt-6-astra@high` | `auto@high` (`high` forced) | `anthropic/claude-fable-5-2@high` |
+
+- **How `auto` works:** `auto` scans `PATH` in priority order (`codex` → `claude` → `opencode` → `dsh` → `agy`), picks the first installed CLI, and launches it **through `aihub`'s own adapter** (for example `aihub codex` with isolated `CODEX_HOME=~/.aihub/codex/prod`, or `aihub claude` / `aihub agy`) routed to BeLive AI Hub using your AI Hub key — never your personal vendor login. On `balanced` (`auto`), it inherits your saved `defaults.<cli>.model` and `defaults.<cli>.effort` from `~/.aihub/config.jsonc` (falling back to `medium` on `codex`/`claude`/`agy`). On `thorough` (`auto@high`), `high` effort is forced while still inheriting any saved model for that CLI.
+
+### Changing models for `planner`, `reviewer`, `implementer`, and `verifier`
+
+You can change any role in three ways (precedence per role: **CLI flag > saved `flow.<role>` > `--preset` / saved `flow.preset` > built-in `balanced`**, printed in preflight as `(flag)`, `(config)`, or `(preset)`):
+
+1. **Interactive picker** (browse live tool-capable models with per-1M pricing, substring filter, and optional save):
+   ```bash
+   aihub flow models                 # update saved defaults in ~/.aihub/config.jsonc
+   aihub flow "<task>" --pick        # pick for this run (asks whether to save)
+   ```
+2. **Saved defaults in `~/.aihub/config.jsonc`:**
+   ```bash
+   aihub config set flow.preset thorough
+   aihub config set flow.planner api:anthropic/claude-opus-5-5@high
+   aihub config set flow.reviewer api:deepseek/deepseek-v4-pro
+   aihub config set flow.implementer codex:openai/gpt-6.2-sol@high
+   aihub config set flow.verifier api:google/gemini-4-hydrogen@medium
+   aihub config show                 # inspect active defaults
+   aihub config unset flow.verifier  # revert one role back to preset
+   ```
+3. **One-off CLI flags per run:**
+   ```bash
+   aihub flow "Add CSV export" \
+     --planner api:anthropic/claude-opus-5-5@medium \
+     --reviewer api:deepseek/deepseek-v4-pro \
+     --implementer claude:anthropic/claude-sonnet-5-5@high \
+     --verifier api:qwen/qwen3.8-max
+   ```
+
+- **Role spec syntax:** API roles (`planner`, `reviewer`, `verifier`) use `api:<author/slug>[@<effort>]` (`low|medium|high|xhigh`; `reasoning_effort` is sent only when the model declares support in `/api/v1/models`). `implementer` uses `auto`, `auto@<effort>`, or `<cli>:<model>[@<effort>]` (`claude` accepts `low|medium|high|max`; `opencode` does not take `@<effort>`).
+- **Hybrid execution & preflight:** Planner, Plan Reviewer, and Verifier use `aihub`'s built-in read-only `api` backend (zero extra CLI installs; preflight checks that each model declares `"tools"` in `/api/v1/models` and reports local key presence as `key=present (<source>)`; remote key authentication happens on the first API call).
 - **Verification commands safety:** In interactive mode, `aihub flow` prints each `## Verification Commands` entry from `plan.md` and asks before running it. In `--auto` mode, verification commands are **never executed** unless `--run-verify` is also passed. Executed commands run in a detached process group with `CI=true`, a 10-minute timeout (`--verify-timeout-s`, process-group kill on timeout), and a 16 KB output cap; any non-zero exit or timeout forces verification to `fail`. `BELIVE_TOKENHUB_API_KEY` and `TOKENHUB_API_KEY` are stripped from verification command environments, while other ambient shell credentials (such as AWS or GitHub env vars) remain inherited.
-- **Headless implementer permissions:** `codex` runs `exec -s workspace-write`; `claude` runs `-p --permission-mode acceptEdits` (edits files only; does not run shell commands — verification covers test runs); `agy` runs `-p --mode accept-edits`. Use `--interactive-impl` (or `[i]` at the plan checkpoint) to steer the Implementer interactively in your terminal.
+- **Headless implementer permissions:** `codex` runs `exec -s workspace-write`; `claude` runs `-p --permission-mode acceptEdits` (edits files only; does not run shell commands — verification covers test runs); `agy` runs `-p --mode accept-edits`. Use `--interactive-impl` (or `[i]` at the plan checkpoint) to steer the Implementer interactively in your terminal (required for `dsh` and `opencode`).
 - **Secret boundary & artifacts:** Run state and diffs are stored in `~/.aihub/runs/<repo-hash>/<run-id>/` (`0600`) and automatically pruned after 14 days (keeping up to 20 runs per repo). Sensitive data files (`.env*`, `*.pem`, `*.key`, data `*credentials*`/`*secret*`, `.git/config`) are withheld with explicit `[WITHHELD]` markers while source files like `src/credentials.ts` remain readable. Pattern redaction in flow outputs is best-effort defense in depth alongside the filename denylist — not a full DLP guarantee.
 - **Dirty working trees:** Passing `--allow-dirty` permits starting with uncommitted tracked edits; pre-existing edits on already-modified files will appear in `git diff` during verification.
 

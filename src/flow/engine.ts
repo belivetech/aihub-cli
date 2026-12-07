@@ -239,6 +239,12 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
   };
 
   const pricingFor = (modelId: string) => deps.catalogueModels.get(modelId)?.pricing ?? null;
+  const effectiveApiEffort = (role: { model: string; effort?: string }): string | undefined => {
+    if (!role.effort) return undefined;
+    const info = deps.catalogueModels.get(role.model);
+    if (info && info.supportsReasoningEffort === false) return undefined;
+    return role.effort;
+  };
 
   const checkBudgetBeforeStage = (stageLabel: string): boolean => {
     if (state.maxUsd > 0 && state.totalEstimatedUsd >= state.maxUsd) {
@@ -288,7 +294,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
           apiOrigin: deps.target.apiOrigin,
           apiKey: deps.apiKey,
           model: role.model,
-          effort: role.effort,
+          effort: effectiveApiEffort(role),
           pricing: pricingFor(role.model),
           systemPrompt: buildPlannerSystemPrompt(),
           userPrompt,
@@ -325,7 +331,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
           apiOrigin: deps.target.apiOrigin,
           apiKey: deps.apiKey,
           model: role.model,
-          effort: role.effort,
+          effort: effectiveApiEffort(role),
           pricing: pricingFor(role.model),
           systemPrompt: buildReviewerSystemPrompt(),
           userPrompt: `Task:\n${state.task}\n\nImplementation Plan (round ${round}):\n${planText}\n\nVerify this plan against the repository and return the JSON verdict.`,
@@ -607,7 +613,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
           apiOrigin: deps.target.apiOrigin,
           apiKey: deps.apiKey,
           model: role.model,
-          effort: role.effort,
+          effort: effectiveApiEffort(role),
           pricing: pricingFor(role.model),
           systemPrompt: buildVerifierSystemPrompt(),
           userPrompt: [
