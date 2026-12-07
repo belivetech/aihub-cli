@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
-import { loadUserConfig, type FlowDefaults } from "../config.js";
+import { loadUserConfig, type ConfigHarnessName, type FlowDefaults, type HarnessDefaults } from "../config.js";
 import {
   resolveApiKey,
   resolveTargetEnv,
@@ -46,11 +46,11 @@ Usage:
   aihub flow presets
 
 Options:
-  --preset <name>              balanced (default) | thorough
-  --planner <spec>             Override planner (api:<model>[@<effort>])
-  --reviewer <spec>            Override plan reviewer (api:<model>[@<effort>])
-  --implementer <spec>         Override implementer (codex|claude|agy|dsh|opencode:<model>[@<effort>] or auto)
-  --verifier <spec>            Override verifier (api:<model>[@<effort>])
+  --preset <name>              balanced (default, medium effort) | thorough (high effort)
+  --planner <spec>             Override planner (api:<author/slug>[@<effort>])
+  --reviewer <spec>            Override plan reviewer (api:<author/slug>[@<effort>])
+  --implementer <spec>         Override implementer (codex|claude|agy|dsh|opencode:<model>[@<effort>] or auto[@<effort>])
+  --verifier <spec>            Override verifier (api:<author/slug>[@<effort>])
   --pick                       Interactively pick models for this run (with option to save as default)
   --auto                       Run without interactive plan gate (does NOT execute plan shell commands unless --run-verify is set)
   --run-verify                 Opt in to executing plan ## Verification Commands in --auto mode
@@ -61,13 +61,22 @@ Options:
   --max-usd <amount>           Estimated API spend cap in USD (default: 2.00; 0 disables)
   --verify-timeout-s <sec>     Per verification command timeout in seconds (default: 600)
   --base-url <origin>          Custom AI Hub gateway origin
-  --dry-run                    Run preflight checks (key, models/tools, CLIs, git) without API calls
+  --dry-run                    Run preflight checks (key presence, models/tools, CLIs, git) without API calls
+
+How models are chosen:
+  Precedence per role: CLI flag > saved flow.<role> > --preset / saved flow.preset > balanced
+  auto implementer picks the first installed CLI on PATH (codex -> claude -> opencode -> dsh -> agy),
+  inherits saved defaults.<cli> from ~/.aihub/config.jsonc (default effort: medium; thorough forces high),
+  and runs through aihub's own adapter (e.g. aihub codex / aihub claude) against your AI Hub key.
 
 Examples:
+  aihub flow presets
   aihub flow models
   aihub flow "Add rate limiting to POST /v1/export"
   aihub flow "Refactor auth middleware" --preset thorough --max-usd 5
   aihub flow "Fix pagination" --pick
+  aihub flow "Add export" --planner api:anthropic/claude-opus-5-5@medium --reviewer api:deepseek/deepseek-v4-pro --verifier api:google/gemini-4-hydrogen@medium
+  aihub config set flow.verifier api:google/gemini-4-hydrogen@medium
   aihub flow resume --last
 `;
 
@@ -91,6 +100,7 @@ export function resolveFlowRolesWithSources(opts: {
   cliImplementer?: string;
   cliVerifier?: string;
   savedFlow?: FlowDefaults;
+  savedDefaults?: Partial<Record<ConfigHarnessName, HarnessDefaults>>;
   findBinary: (bin: FlowCliBackend) => string | null;
 }): ResolvedFlowRoles {
   const saved = opts.savedFlow;
@@ -152,7 +162,10 @@ export function resolveFlowRolesWithSources(opts: {
       if (spec.backend === "api") {
         throw new Error("Implementer requires a coding CLI backend or 'auto', not 'api'.");
       }
-      return { role: resolveAutoImplementer(spec, opts.findBinary), source: "flag" };
+      return {
+        role: resolveAutoImplementer(spec, opts.findBinary, opts.savedDefaults),
+        source: "flag",
+      };
     }
     if (!opts.cliPreset && saved?.implementer) {
       let spec: AutoRoleSpec;
@@ -168,9 +181,15 @@ export function resolveFlowRolesWithSources(opts: {
           `Invalid saved config "flow.implementer" ("${saved.implementer}"): requires a CLI backend or 'auto', not 'api'.`,
         );
       }
-      return { role: resolveAutoImplementer(spec, opts.findBinary), source: "config" };
+      return {
+        role: resolveAutoImplementer(spec, opts.findBinary, opts.savedDefaults),
+        source: "config",
+      };
     }
-    return { role: resolveAutoImplementer(preset.implementer, opts.findBinary), source: "preset" };
+    return {
+      role: resolveAutoImplementer(preset.implementer, opts.findBinary, opts.savedDefaults),
+      source: "preset",
+    };
   };
 
   const p = resolveApiField("planner", opts.cliPlanner, saved?.planner, preset.planner);
@@ -504,7 +523,7 @@ function validateApiRoleModel(
   if (!info.supportsTools) {
     throw new Error(
       `Preflight failed: ${roleName} model "${role.model}" does not declare tool calling ("tools" in supported_parameters), which the built-in api backend requires. ` +
-        "Choose a tool-capable model (for example anthropic/claude-opus-5-5, openai/gpt-6.2-sol, google/gemini-4-argon, deepseek/deepseek-v4-pro, qwen/qwen3.8-max, or z-ai/glm-5.4).",
+        "Choose a tool-capable model (for example anthropic/claude-opus-5-5, openai/gpt-6.2-sol, google/gemini-4-hydrogen, google/gemini-4-argon, deepseek/deepseek-v4-pro, qwen/qwen3.8-max, or z-ai/glm-5.4).",
     );
   }
 }
@@ -520,7 +539,11 @@ function printPresets(writeOut: (s: string) => void): void {
     writeOut(`    verifier:    ${formatRoleSpec(preset.verifier)}\n\n`);
   }
   writeOut(
-    "Save defaults with 'aihub flow models' or 'aihub config set flow.<role> <spec>'.\n",
+    "Note: 'auto' picks the first installed CLI on PATH (codex -> claude -> opencode -> dsh -> agy),\n" +
+      "      inherits saved defaults.<cli> from ~/.aihub/config.jsonc (default effort: medium; thorough forces high),\n" +
+      "      and runs via aihub's own adapter (e.g. aihub codex / aihub claude) against your BeLive AI Hub key.\n" +
+      "Change models with 'aihub flow models', '--pick', '--planner/--reviewer/--implementer/--verifier',\n" +
+      "or 'aihub config set flow.<preset|planner|reviewer|implementer|verifier> <spec>'.\n",
   );
 }
 
@@ -585,6 +608,7 @@ export async function runFlowCommand(
     const resolved = resolveFlowRolesWithSources({
       cliPreset: parsed.preset,
       savedFlow: userCfg.flow,
+      savedDefaults: userCfg.defaults,
       findBinary,
     });
     const catalogue = await fetchModelsFn(target.apiOrigin);
@@ -677,6 +701,7 @@ export async function runFlowCommand(
         cliImplementer: parsed.implementer,
         cliVerifier: parsed.verifier,
         savedFlow: userCfg.flow,
+        savedDefaults: userCfg.defaults,
         findBinary,
       });
       let roles: FlowRunRoles = resolved.roles;
@@ -790,10 +815,10 @@ export async function runFlowCommand(
 
     opts.writeOut(
       [
-        `[preflight] gateway=${target.apiOrigin} · key=ok · repo=${repoLabel}`,
+        `[preflight] gateway=${target.apiOrigin} · key=present (${resolvedCred.source}) · repo=${repoLabel}`,
         `            planner     = ${formatRoleSpec(state.roles.planner)} ${srcTag(roleSources.planner)}`,
         `            reviewer    = ${formatRoleSpec(state.roles.reviewer)} ${srcTag(roleSources.reviewer)}`,
-        `            implementer = ${formatRoleSpec(state.roles.implementer)} ${srcTag(roleSources.implementer)} · ${parsed.interactiveImpl ? "interactive TTY" : headlessPermissionSummary(implBackend)}`,
+        `            implementer = ${formatRoleSpec(state.roles.implementer)} ${srcTag(roleSources.implementer)} · via aihub ${implBackend} (${parsed.interactiveImpl ? "interactive TTY" : headlessPermissionSummary(implBackend)})`,
         `            verifier    = ${formatRoleSpec(state.roles.verifier)} ${srcTag(roleSources.verifier)}`,
         `            controls    = maxUsd=$${state.maxUsd.toFixed(2)} · planRounds=${state.maxPlanRounds} · verifyRounds=${state.maxVerifyRounds} · verifyCmds=${parsed.auto ? (parsed.runVerify ? "auto (--run-verify)" : "skipped (pass --run-verify)") : "prompt per command"}`,
         "",
@@ -801,7 +826,9 @@ export async function runFlowCommand(
     );
 
     if (parsed.dryRun) {
-      opts.writeOut("Dry run passed — all models (with tool calling), credentials, and CLI binaries verified.\n");
+      opts.writeOut(
+        "Dry run passed — all models (with tool calling), CLI binaries, and local key presence verified (key authentication happens on the first API call).\n",
+      );
       return 0;
     }
 

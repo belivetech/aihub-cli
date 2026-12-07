@@ -37,7 +37,7 @@ export function modelFamilyOf(modelId: string): string {
 }
 
 const CLI_DEFAULT_MODEL: Record<FlowCliBackend, { model: string; effort?: string }> = {
-  codex: { model: "openai/gpt-6.2-sol", effort: "low" },
+  codex: { model: "openai/gpt-6.2-sol", effort: "medium" },
   claude: { model: "anthropic/claude-opus-5-5", effort: "medium" },
   opencode: { model: "deepseek/deepseek-v4-pro" },
   dsh: { model: "qwen/qwen3.8-flash", effort: "high" },
@@ -101,8 +101,10 @@ async function pickApiRole(
       const idx = Number(raw) - 1;
       if (idx >= 0 && idx < filtered.length) {
         const chosen = filtered[idx]!;
-        return current.effort
-          ? { backend: "api", model: chosen.id, effort: current.effort }
+        const keepEffort =
+          current.effort && chosen.supportsReasoningEffort !== false ? current.effort : undefined;
+        return keepEffort
+          ? { backend: "api", model: chosen.id, effort: keepEffort }
           : { backend: "api", model: chosen.id };
       }
       writeOut(`Invalid selection "${raw}". Pick 1..${filtered.length}.\n`);
@@ -114,8 +116,90 @@ async function pickApiRole(
   }
 }
 
+async function pickImplementerModel(
+  chosenBackend: FlowCliBackend,
+  defaultModel: string,
+  toolModels: readonly CatalogueModelInfo[],
+  catalogue: Map<string, CatalogueModelInfo>,
+  askUser: (prompt: string) => Promise<string>,
+  writeOut: (s: string) => void,
+): Promise<string> {
+  // agy uses client model aliases (e.g. gemini-4-argon-medium) rather than author/slug catalogue IDs.
+  if (chosenBackend === "agy" || toolModels.length === 0) {
+    const rawModel = (
+      await askUser(`Implementer model for ${chosenBackend} (Enter to keep "${defaultModel}") > `)
+    ).trim();
+    return rawModel || defaultModel;
+  }
+
+  let filtered = [...toolModels];
+  let filterText = "";
+  while (true) {
+    writeOut(
+      `\nSelect implementer model for ${chosenBackend} (current: ${defaultModel})${filterText ? ` [filter: "${filterText}"]` : ""}:\n`,
+    );
+    if (filtered.length === 0) {
+      writeOut(
+        '  (no models match filter — type another filter, "*" to reset, an exact author/slug, or Enter to keep current)\n',
+      );
+    } else {
+      const idW = Math.max(...filtered.map((m) => m.id.length));
+      for (let i = 0; i < filtered.length; i++) {
+        const m = filtered[i]!;
+        const mark = m.id === defaultModel ? " *" : "";
+        writeOut(`  ${String(i + 1).padStart(2)}) ${m.id.padEnd(idW)}  (${formatPricePerM(m.pricing)})${mark}\n`);
+      }
+    }
+
+    const raw = (
+      await askUser(
+        "Enter number, substring to filter ('*' resets), exact author/slug, or Enter to keep current > ",
+      )
+    ).trim();
+    if (!raw) {
+      return defaultModel;
+    }
+    if (raw === "*" || raw.toLowerCase() === "all") {
+      filtered = [...toolModels];
+      filterText = "";
+      continue;
+    }
+    if (/^\d+$/.test(raw)) {
+      const idx = Number(raw) - 1;
+      if (idx >= 0 && idx < filtered.length) {
+        return filtered[idx]!.id;
+      }
+      writeOut(`Invalid selection "${raw}". Pick 1..${filtered.length}.\n`);
+      continue;
+    }
+    // Exact catalogue match or explicit author/slug entry
+    const exact = catalogue.get(raw);
+    if (exact) {
+      if (exact.retiringOn) {
+        writeOut(`Warning: model "${exact.id}" is retiring on ${exact.retiringOn}.\n`);
+      }
+      return exact.id;
+    }
+    if (raw.includes("/") && !/\s/.test(raw)) {
+      writeOut(
+        `Warning: "${raw}" was not found in the active AI Hub catalogue (/api/v1/models). Type a number from the list, or enter "${raw}" again to use it anyway.\n`,
+      );
+      const confirm = (await askUser(`Use "${raw}" anyway? [y/N] > `)).trim().toLowerCase();
+      if (confirm === "y" || confirm === "yes") {
+        return raw;
+      }
+      continue;
+    }
+    const needle = raw.toLowerCase();
+    filterText = raw;
+    filtered = toolModels.filter((m) => m.id.toLowerCase().includes(needle));
+  }
+}
+
 async function pickImplementerRole(
   current: RoleSpec,
+  toolModels: readonly CatalogueModelInfo[],
+  catalogue: Map<string, CatalogueModelInfo>,
   findBinary: (bin: FlowCliBackend) => string | null,
   askUser: (prompt: string) => Promise<string>,
   writeOut: (s: string) => void,
@@ -131,7 +215,7 @@ async function pickImplementerRole(
     current.backend !== "api" && installed.includes(current.backend) ? current.backend : installed[0]!;
 
   while (true) {
-    writeOut(`\nSelect implementer CLI (current: ${formatRoleSpec(current)}):\n`);
+    writeOut(`\nSelect implementer CLI (runs via aihub adapter; current: ${formatRoleSpec(current)}):\n`);
     for (let i = 0; i < installed.length; i++) {
       const b = installed[i]!;
       const mark = b === chosenBackend ? " *" : "";
@@ -151,10 +235,14 @@ async function pickImplementerRole(
 
   const defaultModel =
     current.backend === chosenBackend ? current.model : CLI_DEFAULT_MODEL[chosenBackend].model;
-  const rawModel = (
-    await askUser(`Implementer model for ${chosenBackend} (Enter to keep "${defaultModel}") > `)
-  ).trim();
-  const chosenModel = rawModel || defaultModel;
+  const chosenModel = await pickImplementerModel(
+    chosenBackend,
+    defaultModel,
+    toolModels,
+    catalogue,
+    askUser,
+    writeOut,
+  );
 
   if (chosenBackend === "opencode") {
     return { backend: chosenBackend, model: chosenModel };
@@ -195,6 +283,8 @@ export async function runFlowModelPicker(opts: RunFlowPickerOptions): Promise<Ru
   const reviewer = await pickApiRole("reviewer", opts.currentRoles.reviewer, toolModels, opts.askUser, opts.writeOut);
   const implementer = await pickImplementerRole(
     opts.currentRoles.implementer,
+    toolModels,
+    opts.catalogue,
     opts.findBinary,
     opts.askUser,
     opts.writeOut,

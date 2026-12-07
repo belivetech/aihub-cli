@@ -1,7 +1,7 @@
 import path from "node:path";
 import { AGY_DEFAULT_CLIENT_MODEL } from "../adapters/agy.js";
 import { CLAUDE_DEFAULT_TIERED_ROLES } from "../adapters/claude.js";
-import { CODEX_DEFAULT_EFFORT, CODEX_DEFAULT_MODEL } from "../adapters/codex.js";
+import { CODEX_DEFAULT_MODEL } from "../adapters/codex.js";
 import { DSH_DEFAULT_MODEL } from "../adapters/dsh.js";
 import { OPENCODE_DEFAULT_MODEL } from "../adapters/opencode.js";
 import { scrubSecrets } from "../redact.js";
@@ -85,12 +85,17 @@ export const AUTO_CLI_ORDER: readonly FlowCliBackend[] = [
 ];
 
 const CLI_DEFAULT_ROLE: Record<FlowCliBackend, { model: string; effort?: string }> = {
-  codex: { model: CODEX_DEFAULT_MODEL, effort: CODEX_DEFAULT_EFFORT },
-  claude: { model: CLAUDE_DEFAULT_TIERED_ROLES.sessionModel },
+  codex: { model: CODEX_DEFAULT_MODEL, effort: "medium" },
+  claude: { model: CLAUDE_DEFAULT_TIERED_ROLES.sessionModel, effort: "medium" },
   opencode: { model: OPENCODE_DEFAULT_MODEL },
   dsh: { model: DSH_DEFAULT_MODEL, effort: "high" },
   agy: { model: AGY_DEFAULT_CLIENT_MODEL, effort: "medium" },
 };
+
+export interface SavedCliDefaults {
+  model?: string;
+  effort?: string;
+}
 
 const VALID_BACKENDS = new Set<FlowBackend>(["api", "claude", "codex", "agy", "dsh", "opencode"]);
 const VALID_CLAUDE_EFFORTS = new Set(["low", "medium", "high", "max"]);
@@ -100,19 +105,21 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 export const BUILTIN_PRESETS: Record<FlowPresetName, FlowPreset> = {
   balanced: {
     name: "balanced",
-    description: "Claude Opus plans, GPT-6.2 Sol reviews, installed CLI builds, Gemini 4 Argon verifies",
-    planner: { backend: "api", model: "anthropic/claude-opus-5-5" },
-    reviewer: { backend: "api", model: "openai/gpt-6.2-sol" },
+    description:
+      "Medium-effort stack: Claude Opus plans, GPT-6.2 Sol reviews, installed aihub CLI builds (medium / config.jsonc), Gemini 4 Hydrogen verifies",
+    planner: { backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" },
+    reviewer: { backend: "api", model: "openai/gpt-6.2-sol", effort: "medium" },
     implementer: { backend: "auto" },
-    verifier: { backend: "api", model: "google/gemini-4-argon" },
+    verifier: { backend: "api", model: "google/gemini-4-hydrogen", effort: "medium" },
   },
   thorough: {
     name: "thorough",
-    description: "High-rigor stack: Claude Opus plans, GPT-6 Astra reviews, CLI @high builds, Claude Fable verifies",
-    planner: { backend: "api", model: "anthropic/claude-opus-5-5" },
-    reviewer: { backend: "api", model: "openai/gpt-6-astra" },
+    description:
+      "High-rigor stack: Claude Opus @high plans, GPT-6 Astra @high reviews, aihub CLI @high builds, Claude Fable @high verifies",
+    planner: { backend: "api", model: "anthropic/claude-opus-5-5", effort: "high" },
+    reviewer: { backend: "api", model: "openai/gpt-6-astra", effort: "high" },
     implementer: { backend: "auto", effort: "high" },
-    verifier: { backend: "api", model: "anthropic/claude-fable-5-2" },
+    verifier: { backend: "api", model: "anthropic/claude-fable-5-2", effort: "high" },
   },
 };
 
@@ -205,16 +212,22 @@ export function formatRoleSpec(spec: AutoRoleSpec): string {
 export function resolveAutoImplementer(
   spec: AutoRoleSpec,
   findBinary: (binName: FlowCliBackend) => string | null,
+  savedDefaults?: Partial<Record<FlowCliBackend, SavedCliDefaults>>,
 ): RoleSpec {
   if (spec.backend !== "auto") return spec;
   for (const candidate of AUTO_CLI_ORDER) {
     if (findBinary(candidate)) {
       const defaults = CLI_DEFAULT_ROLE[candidate];
-      const effort =
-        candidate === "opencode" ? undefined : (spec.effort ?? defaults.effort);
+      const saved = savedDefaults?.[candidate];
+      const model = saved?.model ?? defaults.model;
+      let effort =
+        candidate === "opencode" ? undefined : (spec.effort ?? saved?.effort ?? defaults.effort);
+      if (candidate === "claude" && effort === "xhigh") {
+        effort = "max";
+      }
       return effort
-        ? { backend: candidate, model: defaults.model, effort }
-        : { backend: candidate, model: defaults.model };
+        ? { backend: candidate, model, effort }
+        : { backend: candidate, model };
     }
   }
   throw new Error(

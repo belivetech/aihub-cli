@@ -78,10 +78,10 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
   // Optional defaults for 'aihub flow' (override with --preset / --planner / --reviewer / --implementer / --verifier)
   // "flow": {
   //   "preset": "balanced",
-  //   "planner": "api:anthropic/claude-opus-5-5",
-  //   "reviewer": "api:openai/gpt-6.2-sol",
+  //   "planner": "api:anthropic/claude-opus-5-5@medium",
+  //   "reviewer": "api:openai/gpt-6.2-sol@medium",
   //   "implementer": "auto",
-  //   "verifier": "api:google/gemini-4-argon"
+  //   "verifier": "api:google/gemini-4-hydrogen@medium"
   // }
 }
 `;

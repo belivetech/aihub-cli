@@ -4,6 +4,7 @@ import type { RepoToolset } from "./repo-tools.js";
 export interface CatalogueModelInfo {
   id: string;
   supportsTools: boolean;
+  supportsReasoningEffort?: boolean;
   retiringOn: string | null;
   pricing: ModelPricing | null;
 }
@@ -61,6 +62,7 @@ export async function fetchCatalogueModels(
     map.set(rec.id, {
       id: rec.id,
       supportsTools: sp.includes("tools"),
+      supportsReasoningEffort: sp.includes("reasoning_effort"),
       retiringOn: typeof rec.retiring_on === "string" ? rec.retiring_on : null,
       pricing,
     });
