@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
+import { checkAgySupport, type AgySupportCheck } from "../adapters/agy.js";
 import { loadUserConfig, type ConfigHarnessName, type FlowDefaults, type HarnessDefaults } from "../config.js";
 import {
   resolveApiKey,
@@ -11,25 +12,34 @@ import { resolveBinaryOnPath } from "./doctor.js";
 import { fetchCatalogueModels, type CatalogueModelInfo } from "../flow/api-runner.js";
 import {
   headlessPermissionSummary,
+  inspectAgyWorkspaceStartupSources,
+  inspectCodexSystemAndManagedConfig,
   supportsBoundedHeadlessEdit,
+  type InspectCodexSystemConfigOptions,
 } from "../flow/cli-runner.js";
 import { runFlowEngine } from "../flow/engine.js";
 import { runFlowModelPicker } from "../flow/picker.js";
 import {
   BUILTIN_PRESETS,
+  formatReadOnlyMcpSummary,
   formatRoleSpec,
   getPreset,
+  mergeRoMcpFlags,
   parseRoleSpec,
+  readOnlyPermissionSummary,
   resolveAutoImplementer,
+  supportsReadOnlyCliStage,
   type AutoRoleSpec,
   type FlowCliBackend,
   type FlowPreset,
+  type ReadOnlyMcpAllowlist,
   type RoleSpec,
 } from "../flow/spec.js";
 import {
   captureGitBaseline,
   createFlowRun,
   pruneOldRuns,
+  resolveGitToplevel,
   resolveRunForResume,
   writeRunState,
   type FlowRunRoles,
@@ -47,35 +57,41 @@ Usage:
 
 Options:
   --preset <name>              balanced (default, medium effort) | thorough (high effort)
-  --planner <spec>             Override planner (api:<author/slug>[@<effort>])
-  --reviewer <spec>            Override plan reviewer (api:<author/slug>[@<effort>])
+  --planner <spec>             Override planner (api|codex|claude|agy:<model>[@<effort>])
+  --reviewer <spec>            Override plan reviewer (api|codex|claude|agy:<model>[@<effort>])
   --implementer <spec>         Override implementer (codex|claude|agy|dsh|opencode:<model>[@<effort>] or auto[@<effort>])
-  --verifier <spec>            Override verifier (api:<author/slug>[@<effort>])
+  --verifier <spec>            Override verifier (api|codex|claude|agy:<model>[@<effort>])
+  --ro-mcp <server:tools>      Allowlist explicit read-only MCP tools for CLI planner/reviewer/verifier (repeatable; MCP is disabled by default)
+  --verify-cmd <cmd>           Explicit user-supplied verification command (repeatable; authoritative over plan ## Verification Commands)
   --pick                       Interactively pick models for this run (with option to save as default)
-  --auto                       Run without interactive plan gate (does NOT execute plan shell commands unless --run-verify is set)
-  --run-verify                 Opt in to executing plan ## Verification Commands in --auto mode
+  --auto                       Run without interactive plan gate (runs --verify-cmd if given; never runs plan shell commands unless --run-verify is set on an api: planner)
+  --run-verify                 Opt in to executing plan ## Verification Commands in --auto mode (api: planners only; CLI planners require --verify-cmd)
   --interactive-impl           Launch Implementer CLI interactively (TTY) with approved plan.md
   --allow-dirty                Allow starting in a dirty git repo when using --auto
   --max-plan-rounds <n>        Max plan <-> review rounds (default: 3)
   --max-verify-rounds <n>      Max implement <-> verify rounds (default: 2)
-  --max-usd <amount>           Estimated API spend cap in USD (default: 2.00; 0 disables)
+  --max-usd <amount>           Estimated spend cap in USD across api: stages only (default: 2.00; 0 disables)
+  --readonly-timeout-s <sec>   Shared timeout per read-only CLI stage + repair in seconds (default: 600)
+  --impl-timeout-s <sec>       Timeout per headless implementer stage in seconds (default: 1200)
   --verify-timeout-s <sec>     Per verification command timeout in seconds (default: 600)
   --base-url <origin>          Custom AI Hub gateway origin
-  --dry-run                    Run preflight checks (key presence, models/tools, CLIs, git) without API calls
+  --dry-run                    Run preflight checks (key presence, models/tools, CLIs, startup guards, git) without API calls
 
-How models are chosen:
+How models and read-only CLI roles work:
   Precedence per role: CLI flag > saved flow.<role> > --preset / saved flow.preset > balanced
+  Read-only CLI roles (codex / claude / agy on planner, reviewer, verifier) run via aihub's adapters
+  against your AI Hub key, disable MCP by default (opt in with --ro-mcp or flow.readOnlyMcp), and verify
+  no workspace files or Git state changed before continuing.
   auto implementer picks the first installed CLI on PATH (codex -> claude -> opencode -> dsh -> agy),
-  inherits saved defaults.<cli> from ~/.aihub/config.jsonc (default effort: medium; thorough forces high),
-  and runs through aihub's own adapter (e.g. aihub codex / aihub claude) against your AI Hub key.
+  inherits saved defaults.<cli> from ~/.aihub/config.jsonc (default effort: medium; thorough forces high).
 
 Examples:
   aihub flow presets
   aihub flow models
   aihub flow "Add rate limiting to POST /v1/export"
+  aihub flow "Implement TOK-456" --planner codex:openai/gpt-6.2-sol@medium --ro-mcp atlassian:getJiraIssue --verify-cmd "npm test" --auto
   aihub flow "Refactor auth middleware" --preset thorough --max-usd 5
   aihub flow "Fix pagination" --pick
-  aihub flow "Add export" --planner api:anthropic/claude-opus-5-5@medium --reviewer api:deepseek/deepseek-v4-pro --verifier api:google/gemini-4-hydrogen@medium
   aihub config set flow.verifier api:google/gemini-4-hydrogen@medium
   aihub flow resume --last
 `;
@@ -105,7 +121,6 @@ export function resolveFlowRolesWithSources(opts: {
 }): ResolvedFlowRoles {
   const saved = opts.savedFlow;
 
-  // Validate saved preset if needed (and resolve preset precedence: CLI --preset > saved flow.preset > balanced)
   let preset: FlowPreset;
   if (opts.cliPreset) {
     preset = getPreset(opts.cliPreset);
@@ -121,7 +136,7 @@ export function resolveFlowRolesWithSources(opts: {
     preset = getPreset("balanced");
   }
 
-  const resolveApiField = (
+  const resolveReadOnlyField = (
     field: "planner" | "reviewer" | "verifier",
     cliRaw: string | undefined,
     savedRaw: string | undefined,
@@ -132,8 +147,10 @@ export function resolveFlowRolesWithSources(opts: {
       if (spec.backend === "auto") {
         throw new Error(`Role spec "${cliRaw}" is only valid for --implementer.`);
       }
-      if (spec.backend !== "api") {
-        throw new Error(`In v1, --${field} must use the built-in 'api:<model>' backend (got "${cliRaw}").`);
+      if (spec.backend !== "api" && !supportsReadOnlyCliStage(spec.backend)) {
+        throw new Error(
+          `Unsupported backend "${spec.backend}" for --${field} ("${cliRaw}"). Supported backends: api, codex, claude, agy.`,
+        );
       }
       return { role: spec, source: "flag" };
     }
@@ -146,9 +163,14 @@ export function resolveFlowRolesWithSources(opts: {
           `Invalid saved config "flow.${field}" ("${savedRaw}"): ${err instanceof Error ? err.message : String(err)}`,
         );
       }
-      if (spec.backend === "auto" || spec.backend !== "api") {
+      if (spec.backend === "auto") {
         throw new Error(
-          `Invalid saved config "flow.${field}" ("${savedRaw}"): v1 requires an 'api:<model>' role spec.`,
+          `Invalid saved config "flow.${field}" ("${savedRaw}"): "auto" is only valid for flow.implementer.`,
+        );
+      }
+      if (spec.backend !== "api" && !supportsReadOnlyCliStage(spec.backend)) {
+        throw new Error(
+          `Invalid saved config "flow.${field}" ("${savedRaw}"): expected api, codex, claude, or agy.`,
         );
       }
       return { role: spec, source: "config" };
@@ -192,10 +214,10 @@ export function resolveFlowRolesWithSources(opts: {
     };
   };
 
-  const p = resolveApiField("planner", opts.cliPlanner, saved?.planner, preset.planner);
-  const r = resolveApiField("reviewer", opts.cliReviewer, saved?.reviewer, preset.reviewer);
+  const p = resolveReadOnlyField("planner", opts.cliPlanner, saved?.planner, preset.planner);
+  const r = resolveReadOnlyField("reviewer", opts.cliReviewer, saved?.reviewer, preset.reviewer);
   const i = resolveImplField();
-  const v = resolveApiField("verifier", opts.cliVerifier, saved?.verifier, preset.verifier);
+  const v = resolveReadOnlyField("verifier", opts.cliVerifier, saved?.verifier, preset.verifier);
 
   return {
     presetName: preset.name,
@@ -224,6 +246,8 @@ export interface ParsedFlowArgs {
   reviewer?: string;
   implementer?: string;
   verifier?: string;
+  verifyCmds: string[];
+  roMcpFlags: string[];
   pick: boolean;
   auto: boolean;
   runVerify: boolean;
@@ -234,6 +258,11 @@ export interface ParsedFlowArgs {
   maxVerifyRounds: number;
   maxUsd?: number;
   verifyTimeoutSec: number;
+  verifyTimeoutExplicit: boolean;
+  readonlyTimeoutSec: number;
+  readonlyTimeoutExplicit: boolean;
+  implTimeoutSec: number;
+  implTimeoutExplicit: boolean;
   env?: string;
   baseUrl?: string;
 }
@@ -264,6 +293,8 @@ function parseNonNegNumber(raw: string, flag: string): number {
 
 export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
   const baseDefaults = {
+    verifyCmds: [] as string[],
+    roMcpFlags: [] as string[],
     pick: false,
     auto: false,
     runVerify: false,
@@ -273,6 +304,11 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
     maxPlanRounds: 3,
     maxVerifyRounds: 2,
     verifyTimeoutSec: 600,
+    verifyTimeoutExplicit: false,
+    readonlyTimeoutSec: 600,
+    readonlyTimeoutExplicit: false,
+    implTimeoutSec: 1200,
+    implTimeoutExplicit: false,
   };
   if (args.length === 0) {
     return { mode: "help", ...baseDefaults };
@@ -301,6 +337,8 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
   let reviewer: string | undefined;
   let implementer: string | undefined;
   let verifier: string | undefined;
+  const verifyCmds: string[] = [];
+  const roMcpFlags: string[] = [];
   let pick = false;
   let auto = false;
   let runVerify = false;
@@ -311,6 +349,11 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
   let maxVerifyRounds = 2;
   let maxUsd: number | undefined;
   let verifyTimeoutSec = 600;
+  let verifyTimeoutExplicit = false;
+  let readonlyTimeoutSec = 600;
+  let readonlyTimeoutExplicit = false;
+  let implTimeoutSec = 1200;
+  let implTimeoutExplicit = false;
   let env: string | undefined;
   let baseUrl: string | undefined;
   let resumeTarget: string | undefined;
@@ -327,6 +370,9 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
     }
     if (a === "--task-file" || a.startsWith("--task-file=")) {
       [taskFile, i] = takeVal(args, i, "--task-file");
+      if (taskFile.trim() === "-") {
+        throw new Error('`--task-file -` (stdin) is not supported in this release; pass a file path instead.');
+      }
       continue;
     }
     if (a === "--planner" || a.startsWith("--planner=")) {
@@ -343,6 +389,21 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
     }
     if (a === "--verifier" || a.startsWith("--verifier=")) {
       [verifier, i] = takeVal(args, i, "--verifier");
+      continue;
+    }
+    if (a === "--verify-cmd" || a.startsWith("--verify-cmd=")) {
+      let cmd: string;
+      [cmd, i] = takeVal(args, i, "--verify-cmd");
+      if (!cmd.trim()) {
+        throw new Error("Flag --verify-cmd requires a non-empty command string.");
+      }
+      verifyCmds.push(cmd.trim());
+      continue;
+    }
+    if (a === "--ro-mcp" || a.startsWith("--ro-mcp=")) {
+      let spec: string;
+      [spec, i] = takeVal(args, i, "--ro-mcp");
+      roMcpFlags.push(spec);
       continue;
     }
     if (a === "--pick") {
@@ -395,6 +456,21 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
       let raw: string;
       [raw, i] = takeVal(args, i, "--verify-timeout-s");
       verifyTimeoutSec = Math.max(10, Math.min(3600, Math.floor(parseNonNegNumber(raw, "--verify-timeout-s"))));
+      verifyTimeoutExplicit = true;
+      continue;
+    }
+    if (a === "--readonly-timeout-s" || a.startsWith("--readonly-timeout-s=")) {
+      let raw: string;
+      [raw, i] = takeVal(args, i, "--readonly-timeout-s");
+      readonlyTimeoutSec = Math.max(10, Math.min(3600, Math.floor(parseNonNegNumber(raw, "--readonly-timeout-s"))));
+      readonlyTimeoutExplicit = true;
+      continue;
+    }
+    if (a === "--impl-timeout-s" || a.startsWith("--impl-timeout-s=")) {
+      let raw: string;
+      [raw, i] = takeVal(args, i, "--impl-timeout-s");
+      implTimeoutSec = Math.max(10, Math.min(7200, Math.floor(parseNonNegNumber(raw, "--impl-timeout-s"))));
+      implTimeoutExplicit = true;
       continue;
     }
     if (a === "--env" || a.startsWith("--env=")) {
@@ -418,6 +494,8 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
     return {
       mode,
       preset,
+      verifyCmds,
+      roMcpFlags,
       pick: true,
       auto,
       runVerify,
@@ -428,6 +506,11 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
       maxVerifyRounds,
       maxUsd,
       verifyTimeoutSec,
+      verifyTimeoutExplicit,
+      readonlyTimeoutSec,
+      readonlyTimeoutExplicit,
+      implTimeoutSec,
+      implTimeoutExplicit,
       env,
       baseUrl,
     };
@@ -441,6 +524,8 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
       mode,
       resumeTarget,
       preset,
+      verifyCmds,
+      roMcpFlags,
       pick: false,
       auto,
       runVerify,
@@ -451,6 +536,11 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
       maxVerifyRounds,
       maxUsd,
       verifyTimeoutSec,
+      verifyTimeoutExplicit,
+      readonlyTimeoutSec,
+      readonlyTimeoutExplicit,
+      implTimeoutSec,
+      implTimeoutExplicit,
       env,
       baseUrl,
     };
@@ -473,6 +563,8 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
     reviewer,
     implementer,
     verifier,
+    verifyCmds,
+    roMcpFlags,
     pick,
     auto,
     runVerify,
@@ -483,6 +575,11 @@ export function parseFlowArgs(args: readonly string[]): ParsedFlowArgs {
     maxVerifyRounds,
     maxUsd,
     verifyTimeoutSec,
+    verifyTimeoutExplicit,
+    readonlyTimeoutSec,
+    readonlyTimeoutExplicit,
+    implTimeoutSec,
+    implTimeoutExplicit,
     env,
     baseUrl,
   };
@@ -500,31 +597,50 @@ export interface RunFlowCommandOptions {
   writeErr: (s: string) => void;
   fetchModels?: (apiOrigin: string) => Promise<Map<string, CatalogueModelInfo>>;
   findBinary?: (bin: FlowCliBackend) => string | null;
+  checkAgySupportFn?: (binPath: string, env: NodeJS.ProcessEnv) => AgySupportCheck;
+  codexSystemConfigOpts?: InspectCodexSystemConfigOptions;
   askUser?: (prompt: string) => Promise<string>;
 }
 
-function validateApiRoleModel(
-  roleName: string,
+function validateRoleCatalogueModel(
+  roleName: "planner" | "reviewer" | "verifier",
   role: RoleSpec,
   catalogue: Map<string, CatalogueModelInfo>,
 ): void {
-  if (role.backend !== "api") return;
-  const info = catalogue.get(role.model);
-  if (!info) {
-    throw new Error(
-      `Preflight failed: ${roleName} model "${role.model}" was not found in the AI Hub catalogue. Run 'aihub models' to list available models.`,
-    );
+  if (role.backend === "api") {
+    const info = catalogue.get(role.model);
+    if (!info) {
+      throw new Error(
+        `Preflight failed: ${roleName} model "${role.model}" was not found in the AI Hub catalogue. Run 'aihub models' to list available models.`,
+      );
+    }
+    if (info.retiringOn) {
+      throw new Error(
+        `Preflight failed: ${roleName} model "${role.model}" is retiring on ${info.retiringOn}. Pick an active model.`,
+      );
+    }
+    if (!info.supportsTools) {
+      throw new Error(
+        `Preflight failed: ${roleName} model "${role.model}" does not declare tool calling ("tools" in supported_parameters), which the built-in api backend requires. ` +
+          "Choose a tool-capable model (for example anthropic/claude-opus-5-5, openai/gpt-6.2-sol, google/gemini-4-hydrogen, google/gemini-4-argon, deepseek/deepseek-v4-pro, qwen/qwen3.8-max, or z-ai/glm-5.4).",
+      );
+    }
+    return;
   }
-  if (info.retiringOn) {
-    throw new Error(
-      `Preflight failed: ${roleName} model "${role.model}" is retiring on ${info.retiringOn}. Pick an active model.`,
-    );
-  }
-  if (!info.supportsTools) {
-    throw new Error(
-      `Preflight failed: ${roleName} model "${role.model}" does not declare tool calling ("tools" in supported_parameters), which the built-in api backend requires. ` +
-        "Choose a tool-capable model (for example anthropic/claude-opus-5-5, openai/gpt-6.2-sol, google/gemini-4-hydrogen, google/gemini-4-argon, deepseek/deepseek-v4-pro, qwen/qwen3.8-max, or z-ai/glm-5.4).",
-    );
+
+  // For new Codex and Claude read-only roles, reject unknown or retiring canonical IDs (keep agy aliases untouched)
+  if (role.backend === "codex" || role.backend === "claude") {
+    const info = catalogue.get(role.model);
+    if (!info) {
+      throw new Error(
+        `Preflight failed: ${roleName} (${role.backend}) model "${role.model}" was not found in the AI Hub catalogue. Run 'aihub models' to list valid canonical model IDs.`,
+      );
+    }
+    if (info.retiringOn) {
+      throw new Error(
+        `Preflight failed: ${roleName} (${role.backend}) model "${role.model}" is retiring on ${info.retiringOn}. Pick an active model.`,
+      );
+    }
   }
 }
 
@@ -539,7 +655,8 @@ function printPresets(writeOut: (s: string) => void): void {
     writeOut(`    verifier:    ${formatRoleSpec(preset.verifier)}\n\n`);
   }
   writeOut(
-    "Note: 'auto' picks the first installed CLI on PATH (codex -> claude -> opencode -> dsh -> agy),\n" +
+    "Note: planner, reviewer, and verifier accept api:<model> or read-only CLI backends (codex / claude / agy).\n" +
+      "      'auto' implementer picks the first installed CLI on PATH (codex -> claude -> opencode -> dsh -> agy),\n" +
       "      inherits saved defaults.<cli> from ~/.aihub/config.jsonc (default effort: medium; thorough forces high),\n" +
       "      and runs via aihub's own adapter (e.g. aihub codex / aihub claude) against your BeLive AI Hub key.\n" +
       "Change models with 'aihub flow models', '--pick', '--planner/--reviewer/--implementer/--verifier',\n" +
@@ -548,11 +665,17 @@ function printPresets(writeOut: (s: string) => void): void {
 }
 
 function formatRunSummary(runDir: string, state: FlowState): string {
+  const hasCliStages =
+    state.roles.planner.backend !== "api" ||
+    state.roles.reviewer.backend !== "api" ||
+    state.roles.verifier.backend !== "api" ||
+    state.roles.implementer.backend !== "api";
+  const capLabel = state.maxUsd > 0 ? `$${state.maxUsd.toFixed(2)}` : "none";
   const lines: string[] = [
     "",
-    `Run ${state.runId} — status: ${state.status} (stage: ${state.stage})`,
+    `Run ${state.runId} — status: ${state.status} (stage: ${state.stage}${state.pauseReason ? `, reason: ${state.pauseReason}` : ""})`,
     `Artifacts: ${runDir}`,
-    `Estimated API spend: $${state.totalEstimatedUsd.toFixed(4)} (cap: ${state.maxUsd > 0 ? `$${state.maxUsd.toFixed(2)}` : "none"})`,
+    `Estimated API spend: $${state.totalEstimatedUsd.toFixed(4)} (cap: ${capLabel}${hasCliStages ? ", api: stages only" : ""})`,
   ];
   if (state.costs.length > 0) {
     lines.push("Stage breakdown:");
@@ -560,7 +683,7 @@ function formatRunSummary(runDir: string, state: FlowState): string {
       const tok =
         c.backend === "api"
           ? `${c.promptTokens.toLocaleString()} in / ${c.completionTokens.toLocaleString()} out (~$${c.estimatedUsd.toFixed(4)})`
-          : "(billed directly via CLI)";
+          : `(billed directly via aihub ${c.backend} CLI)`;
       lines.push(
         `  - ${c.stage} r${c.round} [${c.backend}:${c.model}] ${(c.elapsedMs / 1000).toFixed(1)}s ${tok}`,
       );
@@ -591,6 +714,7 @@ export async function runFlowCommand(
   const findBinary =
     opts.findBinary ?? ((bin: FlowCliBackend) => resolveBinaryOnPath(bin, opts.parentEnv.PATH));
   const fetchModelsFn = opts.fetchModels ?? fetchCatalogueModels;
+  const checkAgyFn = opts.checkAgySupportFn ?? checkAgySupport;
 
   // Interactive picker mode (`aihub flow models`)
   if (parsed.mode === "models") {
@@ -650,6 +774,8 @@ export async function runFlowCommand(
     }
   }
 
+  const cliRoMcp = mergeRoMcpFlags(parsed.roMcpFlags);
+
   const resolvedCred = resolveApiKey(opts.aihubHome, target, opts.parentEnv);
   if (!resolvedCred) {
     if (target.isCustomBaseUrl) {
@@ -684,16 +810,57 @@ export async function runFlowCommand(
     };
     let catalogue: Map<string, CatalogueModelInfo> | undefined;
 
+    // Resolve the enclosing Git top-level so subdirectory invocations check root startup sources, diffs, and run storage consistently
+    const workspaceRoot = resolveGitToplevel(opts.cwd) ?? fs.realpathSync(opts.cwd);
+
     if (parsed.mode === "resume") {
-      const loaded = resolveRunForResume(opts.aihubHome, opts.cwd, parsed.resumeTarget ?? "--last");
+      let loaded: { runDir: string; state: FlowState };
+      try {
+        loaded = resolveRunForResume(opts.aihubHome, workspaceRoot, parsed.resumeTarget ?? "--last");
+      } catch (err) {
+        if (workspaceRoot !== fs.realpathSync(opts.cwd)) {
+          loaded = resolveRunForResume(opts.aihubHome, opts.cwd, parsed.resumeTarget ?? "--last");
+        } else {
+          throw err;
+        }
+      }
       runDir = loaded.runDir;
       state = loaded.state;
+      let mutatedState = false;
       if (parsed.maxUsd !== undefined) {
         state.maxUsd = parsed.maxUsd;
+        mutatedState = true;
+      }
+      if (parsed.verifyCmds.length > 0) {
+        state.userVerifyCmds = [...parsed.verifyCmds];
+        mutatedState = true;
+      }
+      if (cliRoMcp !== undefined) {
+        state.readOnlyMcp = cliRoMcp;
+        mutatedState = true;
+      }
+      if (parsed.readonlyTimeoutExplicit) {
+        state.readonlyTimeoutSec = parsed.readonlyTimeoutSec;
+        mutatedState = true;
+      }
+      if (parsed.implTimeoutExplicit) {
+        state.implTimeoutSec = parsed.implTimeoutSec;
+        mutatedState = true;
+      }
+      if (parsed.verifyTimeoutExplicit) {
+        state.verifyTimeoutSec = parsed.verifyTimeoutSec;
+        mutatedState = true;
+      }
+      if (mutatedState) {
         writeRunState(runDir, state);
       }
     } else {
       const userCfg = loadUserConfig(opts.aihubHome);
+      if (cliRoMcp === undefined && userCfg.flow?.readOnlyMcpError) {
+        throw new Error(userCfg.flow.readOnlyMcpError);
+      }
+      const effectiveRoMcp: ReadOnlyMcpAllowlist | undefined = cliRoMcp ?? userCfg.flow?.readOnlyMcp;
+
       const resolved = resolveFlowRolesWithSources({
         cliPreset: parsed.preset,
         cliPlanner: parsed.planner,
@@ -729,7 +896,7 @@ export async function runFlowCommand(
         throw new Error("Task description is empty.");
       }
 
-      const baseline = captureGitBaseline(opts.cwd);
+      const baseline = captureGitBaseline(workspaceRoot);
       if (baseline.isGitRepo && baseline.dirtyTrackedFiles.length > 0) {
         if (parsed.auto && !parsed.allowDirty) {
           throw new Error(
@@ -742,11 +909,15 @@ export async function runFlowCommand(
         );
       }
 
+      const persistedReadonlyTimeoutSec = parsed.readonlyTimeoutExplicit ? parsed.readonlyTimeoutSec : 600;
+      const persistedImplTimeoutSec = parsed.implTimeoutExplicit ? parsed.implTimeoutSec : 1200;
+      const persistedVerifyTimeoutSec = parsed.verifyTimeoutExplicit ? parsed.verifyTimeoutSec : 600;
+
       if (parsed.dryRun) {
         state = {
           version: 1,
           runId: "(dry-run)",
-          repoRoot: fs.realpathSync(opts.cwd),
+          repoRoot: workspaceRoot,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           status: "running",
@@ -762,13 +933,18 @@ export async function runFlowCommand(
           baseline,
           costs: [],
           totalEstimatedUsd: 0,
+          ...(parsed.verifyCmds.length > 0 ? { userVerifyCmds: [...parsed.verifyCmds] } : {}),
+          ...(effectiveRoMcp && Object.keys(effectiveRoMcp).length > 0 ? { readOnlyMcp: effectiveRoMcp } : {}),
+          readonlyTimeoutSec: persistedReadonlyTimeoutSec,
+          implTimeoutSec: persistedImplTimeoutSec,
+          verifyTimeoutSec: persistedVerifyTimeoutSec,
         };
         runDir = "(dry-run)";
       } else {
-        pruneOldRuns(opts.aihubHome, opts.cwd);
+        pruneOldRuns(opts.aihubHome, workspaceRoot);
         const created = createFlowRun({
           aihubHome: opts.aihubHome,
-          repoRoot: opts.cwd,
+          repoRoot: workspaceRoot,
           task: taskText,
           preset: resolved.presetName,
           roles,
@@ -776,65 +952,165 @@ export async function runFlowCommand(
           maxPlanRounds: parsed.maxPlanRounds,
           maxVerifyRounds: parsed.maxVerifyRounds,
           maxUsd: parsed.maxUsd ?? 2.0,
+          userVerifyCmds: parsed.verifyCmds,
+          readOnlyMcp: effectiveRoMcp,
+          readonlyTimeoutSec: persistedReadonlyTimeoutSec,
+          implTimeoutSec: persistedImplTimeoutSec,
+          verifyTimeoutSec: persistedVerifyTimeoutSec,
         });
         runDir = created.runDir;
         state = created.state;
       }
     }
 
-    // Preflight: verify Implementer CLI binary + bounded headless mode
+    const effectiveUserVerifyCmds = state.userVerifyCmds ?? [];
+    const effectiveRoMcp = state.readOnlyMcp;
+    const effectiveReadonlyTimeoutSec = state.readonlyTimeoutSec ?? 600;
+    const effectiveImplTimeoutSec = state.implTimeoutSec ?? 1200;
+    const effectiveVerifyTimeoutSec = state.verifyTimeoutSec ?? 600;
+
+    // Preflight 1: Refuse unattended `--auto --run-verify` on CLI planner without explicit `--verify-cmd`
+    if (
+      parsed.auto &&
+      parsed.runVerify &&
+      state.roles.planner.backend !== "api" &&
+      effectiveUserVerifyCmds.length === 0
+    ) {
+      throw new Error(
+        `Preflight failed: --auto --run-verify cannot execute CLI-planner-written ## Verification Commands ` +
+          `(planner is ${formatRoleSpec(state.roles.planner)}). Pass explicit --verify-cmd "<cmd>" for unattended verification, or run interactively.`,
+      );
+    }
+
+    // Preflight 2: Verify every CLI binary used across all 4 roles (+ checkAgySupport when agy is used)
     const implBackend = state.roles.implementer.backend;
     if (implBackend === "api") {
       throw new Error("Implementer role cannot use 'api' backend.");
     }
-    const implBin = findBinary(implBackend);
-    if (!implBin) {
-      throw new Error(
-        `Preflight failed: implementer CLI "${implBackend}" was not found on PATH. Install it or pick another --implementer.`,
-      );
-    }
+    const checkedAgy = { done: false };
+    const verifyCliRoleBinary = (roleName: string, role: RoleSpec): void => {
+      if (role.backend === "api") return;
+      const bin = findBinary(role.backend);
+      if (!bin) {
+        throw new Error(
+          `Preflight failed: ${roleName} CLI "${role.backend}" was not found on PATH. Install it or pick another --${roleName}.`,
+        );
+      }
+      if (role.backend === "agy" && !checkedAgy.done) {
+        checkedAgy.done = true;
+        const sup = checkAgyFn(bin, opts.parentEnv);
+        if (!sup.supported) {
+          throw new Error(`Preflight failed: ${sup.reason}`);
+        }
+      }
+    };
+    verifyCliRoleBinary("planner", state.roles.planner);
+    verifyCliRoleBinary("reviewer", state.roles.reviewer);
+    verifyCliRoleBinary("implementer", state.roles.implementer);
+    verifyCliRoleBinary("verifier", state.roles.verifier);
+
     if (parsed.auto && !parsed.interactiveImpl && !supportsBoundedHeadlessEdit(implBackend)) {
       throw new Error(
         `Preflight failed: "${implBackend}" has no verified bounded headless edit mode for --auto. Pass --interactive-impl or use --implementer codex / claude / agy.`,
       );
     }
 
-    // Preflight: verify all api models exist, are active, and support tool calling
-    if (!catalogue) {
+    // Preflight 3: Fail closed on workspace / system startup sources before any spend
+    const usesReadOnlyAgy =
+      state.roles.planner.backend === "agy" ||
+      state.roles.reviewer.backend === "agy" ||
+      state.roles.verifier.backend === "agy";
+    if (usesReadOnlyAgy) {
+      const agyStartupIssues = inspectAgyWorkspaceStartupSources(opts.cwd, state.repoRoot, opts.parentEnv);
+      if (agyStartupIssues.length > 0) {
+        throw new Error(
+          `Preflight failed: refusing read-only Antigravity ('agy') launch because workspace startup customizations can execute on startup:\n` +
+            agyStartupIssues.map((s) => `  - ${s}`).join("\n") +
+            "\nDisable/remove those workspace entries or use api:/codex:/claude: for this read-only role.",
+        );
+      }
+    }
+    const usesReadOnlyCodex =
+      state.roles.planner.backend === "codex" ||
+      state.roles.reviewer.backend === "codex" ||
+      state.roles.verifier.backend === "codex";
+    if (usesReadOnlyCodex) {
+      const codexSysIssues = inspectCodexSystemAndManagedConfig({
+        ...opts.codexSystemConfigOpts,
+        readOnlyMcp: effectiveRoMcp,
+      });
+      if (codexSysIssues.length > 0) {
+        throw new Error(
+          `Preflight failed: refusing read-only Codex launch due to system/managed Codex configuration:\n` +
+            codexSysIssues.map((s) => `  - ${s}`).join("\n"),
+        );
+      }
+    }
+
+    // Preflight 4: Verify catalogue models for api: roles and new codex/claude read-only roles
+    const needsCatalogue = (["planner", "reviewer", "verifier"] as const).some((k) => {
+      const b = state.roles[k].backend;
+      return b === "api" || b === "codex" || b === "claude";
+    });
+    if (needsCatalogue && !catalogue) {
       catalogue = await fetchModelsFn(target.apiOrigin);
     }
-    validateApiRoleModel("planner", state.roles.planner, catalogue);
-    validateApiRoleModel("reviewer", state.roles.reviewer, catalogue);
-    validateApiRoleModel("verifier", state.roles.verifier, catalogue);
+    const effectiveCatalogue = catalogue ?? new Map<string, CatalogueModelInfo>();
+    validateRoleCatalogueModel("planner", state.roles.planner, effectiveCatalogue);
+    validateRoleCatalogueModel("reviewer", state.roles.reviewer, effectiveCatalogue);
+    validateRoleCatalogueModel("verifier", state.roles.verifier, effectiveCatalogue);
 
     const repoLabel = state.baseline.isGitRepo
       ? `${state.repoRoot} (${state.baseline.branch ?? "detached"}@${state.baseline.headSha ?? "no-commits"}, ${state.baseline.dirtyTrackedFiles.length === 0 ? "clean" : `${state.baseline.dirtyTrackedFiles.length} dirty`})`
       : `${state.repoRoot} (not a git repo)`;
 
     const srcTag = (s: RoleSource) => (parsed.mode === "resume" ? "(resumed)" : `(${s})`);
+    const formatRoRoleLine = (label: string, role: RoleSpec, source: RoleSource): string => {
+      const base = `            ${label.padEnd(11)} = ${formatRoleSpec(role)} ${srcTag(source)}`;
+      if (role.backend !== "api" && supportsReadOnlyCliStage(role.backend)) {
+        return `${base} · via aihub ${role.backend} (${readOnlyPermissionSummary(role.backend, effectiveRoMcp)})`;
+      }
+      return base;
+    };
+
+    const verifyCmdsSummary =
+      effectiveUserVerifyCmds.length > 0
+        ? `user-supplied (--verify-cmd x${effectiveUserVerifyCmds.length})`
+        : parsed.auto
+          ? parsed.runVerify
+            ? "auto (--run-verify)"
+            : "skipped (pass --verify-cmd or --run-verify)"
+          : state.roles.planner.backend !== "api"
+            ? "prompt per command (CLI planner; [a]ll disabled)"
+            : "prompt per command";
+
+    const hasReadOnlyCli =
+      state.roles.planner.backend !== "api" ||
+      state.roles.reviewer.backend !== "api" ||
+      state.roles.verifier.backend !== "api";
 
     opts.writeOut(
       [
         `[preflight] gateway=${target.apiOrigin} · key=present (${resolvedCred.source}) · repo=${repoLabel}`,
-        `            planner     = ${formatRoleSpec(state.roles.planner)} ${srcTag(roleSources.planner)}`,
-        `            reviewer    = ${formatRoleSpec(state.roles.reviewer)} ${srcTag(roleSources.reviewer)}`,
+        formatRoRoleLine("planner", state.roles.planner, roleSources.planner),
+        formatRoRoleLine("reviewer", state.roles.reviewer, roleSources.reviewer),
         `            implementer = ${formatRoleSpec(state.roles.implementer)} ${srcTag(roleSources.implementer)} · via aihub ${implBackend} (${parsed.interactiveImpl ? "interactive TTY" : headlessPermissionSummary(implBackend)})`,
-        `            verifier    = ${formatRoleSpec(state.roles.verifier)} ${srcTag(roleSources.verifier)}`,
-        `            controls    = maxUsd=$${state.maxUsd.toFixed(2)} · planRounds=${state.maxPlanRounds} · verifyRounds=${state.maxVerifyRounds} · verifyCmds=${parsed.auto ? (parsed.runVerify ? "auto (--run-verify)" : "skipped (pass --run-verify)") : "prompt per command"}`,
+        formatRoRoleLine("verifier", state.roles.verifier, roleSources.verifier),
+        `            controls    = maxUsd=$${state.maxUsd.toFixed(2)} (api stages only) · planRounds=${state.maxPlanRounds} · verifyRounds=${state.maxVerifyRounds} · verifyCmds=${verifyCmdsSummary}${hasReadOnlyCli ? ` · roMcp=${formatReadOnlyMcpSummary(effectiveRoMcp)}` : ""} · timeouts=ro:${effectiveReadonlyTimeoutSec}s/impl:${effectiveImplTimeoutSec}s/verify:${effectiveVerifyTimeoutSec}s`,
         "",
       ].join("\n"),
     );
 
     if (parsed.dryRun) {
       opts.writeOut(
-        "Dry run passed — all models (with tool calling), CLI binaries, and local key presence verified (key authentication happens on the first API call).\n",
+        "Dry run passed — all models, CLI binaries, startup guards, and local key presence verified (key authentication happens on the first API call).\n",
       );
       return 0;
     }
 
     if (!parsed.auto && !opts.isTTY && !opts.askUser) {
       throw new Error(
-        "Non-interactive terminal detected without --auto. Pass --auto to run unattended (add --run-verify if you also want plan verification commands executed).",
+        "Non-interactive terminal detected without --auto. Pass --auto to run unattended (add --verify-cmd or --run-verify if you also want verification commands executed).",
       );
     }
 
@@ -845,7 +1121,7 @@ export async function runFlowCommand(
       homeDir: opts.homeDir,
       target,
       apiKey,
-      catalogueModels: catalogue,
+      catalogueModels: effectiveCatalogue,
       resolveCliBinary: (backend) => {
         const found = findBinary(backend);
         if (!found) throw new Error(`CLI "${backend}" not found on PATH.`);
@@ -854,8 +1130,13 @@ export async function runFlowCommand(
       auto: parsed.auto,
       interactiveImpl: parsed.interactiveImpl,
       runVerify: parsed.runVerify,
-      verifyTimeoutMs: parsed.verifyTimeoutSec * 1000,
+      verifyTimeoutMs: effectiveVerifyTimeoutSec * 1000,
+      readonlyTimeoutMs: effectiveReadonlyTimeoutSec * 1000,
+      implTimeoutMs: effectiveImplTimeoutSec * 1000,
+      userVerifyCmds: effectiveUserVerifyCmds,
+      readOnlyMcp: effectiveRoMcp,
       parentEnv: opts.parentEnv,
+      codexSystemConfigOpts: opts.codexSystemConfigOpts,
       askUser,
       log: (line) => opts.writeOut(`${line}\n`),
     });

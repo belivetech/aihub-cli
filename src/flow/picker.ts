@@ -4,11 +4,16 @@ import {
   AUTO_CLI_ORDER,
   formatRoleSpec,
   parseRoleSpec,
+  supportsReadOnlyCliStage,
+  type FlowBackend,
   type FlowCliBackend,
   type ModelPricing,
+  type ReadOnlyCliBackend,
   type RoleSpec,
 } from "./spec.js";
 import type { FlowRunRoles } from "./store.js";
+
+const READONLY_CLI_ORDER: readonly ReadOnlyCliBackend[] = ["codex", "claude", "agy"];
 
 function formatPricePerM(pricing: ModelPricing | null): string {
   if (!pricing) return "pricing unavailable";
@@ -60,7 +65,7 @@ export interface RunFlowPickerResult {
   warnings: string[];
 }
 
-async function pickApiRole(
+async function pickApiModelForRole(
   roleLabel: string,
   current: RoleSpec,
   toolModels: readonly CatalogueModelInfo[],
@@ -70,12 +75,13 @@ async function pickApiRole(
   if (toolModels.length === 0) {
     throw new Error(`No active tool-capable models returned by /api/v1/models for ${roleLabel}.`);
   }
+  const currentApiModel = current.backend === "api" ? current.model : toolModels[0]!.id;
   let filtered = [...toolModels];
   let filterText = "";
 
   while (true) {
     writeOut(
-      `\nSelect ${roleLabel} model (current: ${formatRoleSpec(current)})${filterText ? ` [filter: "${filterText}"]` : ""}:\n`,
+      `\nSelect ${roleLabel} model (current: ${current.backend === "api" ? formatRoleSpec(current) : `api:${currentApiModel}`})${filterText ? ` [filter: "${filterText}"]` : ""}:\n`,
     );
     if (filtered.length === 0) {
       writeOut('  (no models match filter — type another filter, "*" to reset, or press Enter to keep current)\n');
@@ -83,14 +89,16 @@ async function pickApiRole(
       const idW = Math.max(...filtered.map((m) => m.id.length));
       for (let i = 0; i < filtered.length; i++) {
         const m = filtered[i]!;
-        const mark = m.id === current.model ? " *" : "";
+        const mark = m.id === currentApiModel ? " *" : "";
         writeOut(`  ${String(i + 1).padStart(2)}) ${m.id.padEnd(idW)}  (${formatPricePerM(m.pricing)})${mark}\n`);
       }
     }
 
     const raw = (await askUser("Enter number, substring to filter ('*' resets), or Enter to keep current > ")).trim();
     if (!raw) {
-      return current;
+      return current.backend === "api"
+        ? current
+        : { backend: "api", model: currentApiModel, effort: "medium" };
     }
     if (raw === "*" || raw.toLowerCase() === "all") {
       filtered = [...toolModels];
@@ -116,7 +124,8 @@ async function pickApiRole(
   }
 }
 
-async function pickImplementerModel(
+async function pickCliModel(
+  roleLabel: string,
   chosenBackend: FlowCliBackend,
   defaultModel: string,
   toolModels: readonly CatalogueModelInfo[],
@@ -127,7 +136,7 @@ async function pickImplementerModel(
   // agy uses client model aliases (e.g. gemini-4-argon-medium) rather than author/slug catalogue IDs.
   if (chosenBackend === "agy" || toolModels.length === 0) {
     const rawModel = (
-      await askUser(`Implementer model for ${chosenBackend} (Enter to keep "${defaultModel}") > `)
+      await askUser(`${roleLabel} model for ${chosenBackend} (Enter to keep "${defaultModel}") > `)
     ).trim();
     return rawModel || defaultModel;
   }
@@ -136,7 +145,7 @@ async function pickImplementerModel(
   let filterText = "";
   while (true) {
     writeOut(
-      `\nSelect implementer model for ${chosenBackend} (current: ${defaultModel})${filterText ? ` [filter: "${filterText}"]` : ""}:\n`,
+      `\nSelect ${roleLabel} model for ${chosenBackend} (current: ${defaultModel})${filterText ? ` [filter: "${filterText}"]` : ""}:\n`,
     );
     if (filtered.length === 0) {
       writeOut(
@@ -172,7 +181,6 @@ async function pickImplementerModel(
       writeOut(`Invalid selection "${raw}". Pick 1..${filtered.length}.\n`);
       continue;
     }
-    // Exact catalogue match or explicit author/slug entry
     const exact = catalogue.get(raw);
     if (exact) {
       if (exact.retiringOn) {
@@ -194,6 +202,102 @@ async function pickImplementerModel(
     filterText = raw;
     filtered = toolModels.filter((m) => m.id.toLowerCase().includes(needle));
   }
+}
+
+async function pickCliModelAndEffort(
+  roleLabel: string,
+  chosenBackend: FlowCliBackend,
+  current: RoleSpec,
+  toolModels: readonly CatalogueModelInfo[],
+  catalogue: Map<string, CatalogueModelInfo>,
+  askUser: (prompt: string) => Promise<string>,
+  writeOut: (s: string) => void,
+): Promise<RoleSpec> {
+  const defaultModel =
+    current.backend === chosenBackend ? current.model : CLI_DEFAULT_MODEL[chosenBackend].model;
+  const chosenModel = await pickCliModel(
+    roleLabel,
+    chosenBackend,
+    defaultModel,
+    toolModels,
+    catalogue,
+    askUser,
+    writeOut,
+  );
+
+  if (chosenBackend === "opencode") {
+    return { backend: chosenBackend, model: chosenModel };
+  }
+
+  const defaultEffort =
+    current.backend === chosenBackend ? (current.effort ?? "") : (CLI_DEFAULT_MODEL[chosenBackend].effort ?? "");
+  const effortHint = chosenBackend === "claude" ? "low|medium|high|max" : "low|medium|high|xhigh";
+  while (true) {
+    const rawEffort = (
+      await askUser(
+        `Effort for ${chosenBackend} [${effortHint}] (Enter to keep "${defaultEffort || "default"}", "-" to clear) > `,
+      )
+    ).trim();
+    if (!rawEffort) {
+      return defaultEffort
+        ? { backend: chosenBackend, model: chosenModel, effort: defaultEffort }
+        : { backend: chosenBackend, model: chosenModel };
+    }
+    if (rawEffort === "-") {
+      return { backend: chosenBackend, model: chosenModel };
+    }
+    try {
+      const validated = parseRoleSpec(`${chosenBackend}:${chosenModel}@${rawEffort}`);
+      if (validated.backend !== "auto") return validated;
+    } catch (err) {
+      writeOut(`${err instanceof Error ? err.message : String(err)}\n`);
+    }
+  }
+}
+
+async function pickReadOnlyRole(
+  roleLabel: "planner" | "reviewer" | "verifier",
+  current: RoleSpec,
+  toolModels: readonly CatalogueModelInfo[],
+  catalogue: Map<string, CatalogueModelInfo>,
+  findBinary: (bin: FlowCliBackend) => string | null,
+  askUser: (prompt: string) => Promise<string>,
+  writeOut: (s: string) => void,
+): Promise<RoleSpec> {
+  const installedRoClis = READONLY_CLI_ORDER.filter((b) => Boolean(findBinary(b)));
+  const backendChoices: FlowBackend[] = ["api", ...installedRoClis];
+  let chosenBackend: FlowBackend =
+    current.backend === "api" || (supportsReadOnlyCliStage(current.backend) && installedRoClis.includes(current.backend))
+      ? current.backend
+      : "api";
+
+  if (backendChoices.length > 1) {
+    while (true) {
+      writeOut(`\nSelect ${roleLabel} backend (current: ${formatRoleSpec(current)}):\n`);
+      for (let i = 0; i < backendChoices.length; i++) {
+        const b = backendChoices[i]!;
+        const mark = b === chosenBackend ? " *" : "";
+        const desc =
+          b === "api" ? "built-in AI Hub loop" : `read-only via aihub ${b} (supports skills & --ro-mcp)`;
+        writeOut(`  ${i + 1}) ${b.padEnd(7)} — ${desc}${mark}\n`);
+      }
+      const raw = (await askUser("Enter backend number or Enter to keep current > ")).trim();
+      if (!raw) break;
+      if (/^\d+$/.test(raw)) {
+        const idx = Number(raw) - 1;
+        if (idx >= 0 && idx < backendChoices.length) {
+          chosenBackend = backendChoices[idx]!;
+          break;
+        }
+      }
+      writeOut(`Invalid selection "${raw}". Pick 1..${backendChoices.length}.\n`);
+    }
+  }
+
+  if (chosenBackend === "api") {
+    return pickApiModelForRole(roleLabel, current, toolModels, askUser, writeOut);
+  }
+  return pickCliModelAndEffort(roleLabel, chosenBackend, current, toolModels, catalogue, askUser, writeOut);
 }
 
 async function pickImplementerRole(
@@ -233,45 +337,7 @@ async function pickImplementerRole(
     writeOut(`Invalid selection "${raw}". Pick 1..${installed.length}.\n`);
   }
 
-  const defaultModel =
-    current.backend === chosenBackend ? current.model : CLI_DEFAULT_MODEL[chosenBackend].model;
-  const chosenModel = await pickImplementerModel(
-    chosenBackend,
-    defaultModel,
-    toolModels,
-    catalogue,
-    askUser,
-    writeOut,
-  );
-
-  if (chosenBackend === "opencode") {
-    return { backend: chosenBackend, model: chosenModel };
-  }
-
-  const defaultEffort =
-    current.backend === chosenBackend ? (current.effort ?? "") : (CLI_DEFAULT_MODEL[chosenBackend].effort ?? "");
-  const effortHint = chosenBackend === "claude" ? "low|medium|high|max" : "low|medium|high|xhigh";
-  while (true) {
-    const rawEffort = (
-      await askUser(
-        `Effort for ${chosenBackend} [${effortHint}] (Enter to keep "${defaultEffort || "default"}", "-" to clear) > `,
-      )
-    ).trim();
-    if (!rawEffort) {
-      return defaultEffort
-        ? { backend: chosenBackend, model: chosenModel, effort: defaultEffort }
-        : { backend: chosenBackend, model: chosenModel };
-    }
-    if (rawEffort === "-") {
-      return { backend: chosenBackend, model: chosenModel };
-    }
-    try {
-      const validated = parseRoleSpec(`${chosenBackend}:${chosenModel}@${rawEffort}`);
-      if (validated.backend !== "auto") return validated;
-    } catch (err) {
-      writeOut(`${err instanceof Error ? err.message : String(err)}\n`);
-    }
-  }
+  return pickCliModelAndEffort("implementer", chosenBackend, current, toolModels, catalogue, askUser, writeOut);
 }
 
 export async function runFlowModelPicker(opts: RunFlowPickerOptions): Promise<RunFlowPickerResult> {
@@ -279,8 +345,24 @@ export async function runFlowModelPicker(opts: RunFlowPickerOptions): Promise<Ru
     .filter((m) => m.supportsTools && !m.retiringOn)
     .sort((a, b) => a.id.localeCompare(b.id));
 
-  const planner = await pickApiRole("planner", opts.currentRoles.planner, toolModels, opts.askUser, opts.writeOut);
-  const reviewer = await pickApiRole("reviewer", opts.currentRoles.reviewer, toolModels, opts.askUser, opts.writeOut);
+  const planner = await pickReadOnlyRole(
+    "planner",
+    opts.currentRoles.planner,
+    toolModels,
+    opts.catalogue,
+    opts.findBinary,
+    opts.askUser,
+    opts.writeOut,
+  );
+  const reviewer = await pickReadOnlyRole(
+    "reviewer",
+    opts.currentRoles.reviewer,
+    toolModels,
+    opts.catalogue,
+    opts.findBinary,
+    opts.askUser,
+    opts.writeOut,
+  );
   const implementer = await pickImplementerRole(
     opts.currentRoles.implementer,
     toolModels,
@@ -289,7 +371,15 @@ export async function runFlowModelPicker(opts: RunFlowPickerOptions): Promise<Ru
     opts.askUser,
     opts.writeOut,
   );
-  const verifier = await pickApiRole("verifier", opts.currentRoles.verifier, toolModels, opts.askUser, opts.writeOut);
+  const verifier = await pickReadOnlyRole(
+    "verifier",
+    opts.currentRoles.verifier,
+    toolModels,
+    opts.catalogue,
+    opts.findBinary,
+    opts.askUser,
+    opts.writeOut,
+  );
 
   const roles: FlowRunRoles = { planner, reviewer, implementer, verifier };
   const warnings: string[] = [];

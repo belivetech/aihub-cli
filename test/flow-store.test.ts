@@ -5,8 +5,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   captureGitBaseline,
+  captureRepoMutationFingerprint,
   collectPostImplChanges,
   createFlowRun,
+  diffRepoFingerprints,
   filterGitDiffByDenylist,
   pruneOldRuns,
   readRunState,
@@ -188,5 +190,77 @@ describe("flow store: checkpoints, resume, and pruning", () => {
     expect(filtered).toContain("+const a = 2;");
     expect(filtered).not.toContain("KEY=leaked");
     expect(filtered).toContain('WITHHELD: sensitive file ".env"');
+  });
+});
+
+describe("flow store: semantic read-only workspace mutation detector", () => {
+  it("detects HEAD, linked-worktree git config, staged blob edits, and ignored files while ignoring raw index stat refresh and mtime-only changes", () => {
+    const mainRepo = mkTmp("fp-main-");
+    initGitRepo(mainRepo);
+    fs.writeFileSync(path.join(mainRepo, ".gitignore"), ".cache/\nignored.txt\nnode_modules/\n");
+    execFileSync("git", ["add", ".gitignore"], { cwd: mainRepo });
+    execFileSync("git", ["commit", "-q", "-m", "add gitignore"], { cwd: mainRepo });
+
+    // Create a linked worktree where git config lives outside --git-dir
+    const wtRepo = path.join(mkTmp("fp-wt-parent-"), "linked-wt");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "wt-branch", wtRepo], { cwd: mainRepo });
+
+    fs.mkdirSync(path.join(wtRepo, ".cache"), { recursive: true });
+    fs.writeFileSync(path.join(wtRepo, ".cache", "state.txt"), "v1\n");
+    fs.mkdirSync(path.join(wtRepo, "node_modules", "pkg"), { recursive: true });
+    fs.writeFileSync(path.join(wtRepo, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
+
+    const before = captureRepoMutationFingerprint(wtRepo);
+    expect(before.isGitRepo).toBe(true);
+    expect(before.untrackedIgnoredDirs).toContain("node_modules");
+
+    // 1. Running `git status` and bumping file mtime without content change must produce ZERO diff
+    const future = new Date(Date.now() + 60_000);
+    fs.utimesSync(path.join(wtRepo, "src.ts"), future, future);
+    fs.utimesSync(path.join(wtRepo, ".cache", "state.txt"), future, future);
+    execFileSync("git", ["status"], { cwd: wtRepo });
+    expect(diffRepoFingerprints(before, captureRepoMutationFingerprint(wtRepo))).toEqual([]);
+
+    // 2. Editing an ignored file in place inside .cache/ IS detected, and restoring exact bytes recovers!
+    fs.writeFileSync(path.join(wtRepo, ".cache", "state.txt"), "v2-mutated\n");
+    expect(diffRepoFingerprints(before, captureRepoMutationFingerprint(wtRepo))).toContain(
+      "ignored:.cache/state.txt (modified)",
+    );
+    fs.writeFileSync(path.join(wtRepo, ".cache", "state.txt"), "v1\n");
+    fs.utimesSync(path.join(wtRepo, ".cache", "state.txt"), new Date(Date.now() + 120_000), new Date(Date.now() + 120_000));
+    expect(diffRepoFingerprints(before, captureRepoMutationFingerprint(wtRepo))).toEqual([]);
+
+    // 3. Staged blob edit with identical working-tree bytes IS detected via git ls-files --stage!
+    fs.writeFileSync(path.join(wtRepo, "src.ts"), "export const x = 999;\n");
+    execFileSync("git", ["add", "src.ts"], { cwd: wtRepo });
+    // Restore working tree back to original bytes so only the staged blob differs
+    fs.writeFileSync(path.join(wtRepo, "src.ts"), "export const x = 1;\n");
+    const stagedDiff = diffRepoFingerprints(before, captureRepoMutationFingerprint(wtRepo));
+    expect(stagedDiff.some((d) => d.includes("git:stage-index"))).toBe(true);
+    execFileSync("git", ["reset", "-q", "HEAD", "--", "src.ts"], { cwd: wtRepo });
+    expect(diffRepoFingerprints(before, captureRepoMutationFingerprint(wtRepo))).toEqual([]);
+
+    // 4. Editing shared git config in a linked worktree IS detected via --git-path config!
+    execFileSync("git", ["config", "user.name", "Mutated Name"], { cwd: wtRepo });
+    expect(diffRepoFingerprints(before, captureRepoMutationFingerprint(wtRepo))).toContain("git:config (modified)");
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: wtRepo });
+    expect(diffRepoFingerprints(before, captureRepoMutationFingerprint(wtRepo))).toEqual([]);
+
+    // 5. HEAD change IS detected
+    execFileSync("git", ["commit", "--allow-empty", "-q", "-m", "sneaky commit"], { cwd: wtRepo });
+    expect(diffRepoFingerprints(before, captureRepoMutationFingerprint(wtRepo)).some((d) => d.startsWith("git:HEAD"))).toBe(true);
+  });
+
+  it("detects edits in non-Git workspaces semantically and recovers on exact byte restore", () => {
+    const dir = mkTmp("fp-nongit-");
+    fs.writeFileSync(path.join(dir, "app.js"), "console.log(1);\n");
+    const before = captureRepoMutationFingerprint(dir);
+    expect(before.isGitRepo).toBe(false);
+
+    fs.writeFileSync(path.join(dir, "app.js"), "console.log(2);\n");
+    expect(diffRepoFingerprints(before, captureRepoMutationFingerprint(dir))).toContain("worktree:app.js (modified)");
+
+    fs.writeFileSync(path.join(dir, "app.js"), "console.log(1);\n");
+    expect(diffRepoFingerprints(before, captureRepoMutationFingerprint(dir))).toEqual([]);
   });
 });

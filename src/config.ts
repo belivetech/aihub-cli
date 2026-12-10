@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getPreset, parseRoleSpec } from "./flow/spec.js";
+import {
+  getPreset,
+  parseRoleSpec,
+  supportsReadOnlyCliStage,
+  validateReadOnlyMcpAllowlist,
+  type ReadOnlyMcpAllowlist,
+} from "./flow/spec.js";
 
 export type ConfigHarnessName = "claude" | "codex" | "dsh" | "opencode" | "agy";
 export type FlowConfigField = "preset" | "planner" | "reviewer" | "implementer" | "verifier";
@@ -16,6 +22,8 @@ export interface FlowDefaults {
   reviewer?: string;
   implementer?: string;
   verifier?: string;
+  readOnlyMcp?: ReadOnlyMcpAllowlist;
+  readOnlyMcpError?: string;
 }
 
 export interface UserConfig {
@@ -76,12 +84,17 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
     }
   },
   // Optional defaults for 'aihub flow' (override with --preset / --planner / --reviewer / --implementer / --verifier)
+  // planner / reviewer / verifier accept api:<model> or read-only CLI backends (codex / claude / agy)
   // "flow": {
   //   "preset": "balanced",
   //   "planner": "api:anthropic/claude-opus-5-5@medium",
   //   "reviewer": "api:openai/gpt-6.2-sol@medium",
   //   "implementer": "auto",
-  //   "verifier": "api:google/gemini-4-hydrogen@medium"
+  //   "verifier": "api:google/gemini-4-hydrogen@medium",
+  //   // Optional explicit read-only MCP allowlist for CLI planner/reviewer/verifier stages (MCP is disabled by default):
+  //   // "readOnlyMcp": {
+  //   //   "atlassian": ["getJiraIssue", "searchJiraIssuesUsingJql"]
+  //   // }
   // }
 }
 `;
@@ -197,8 +210,10 @@ function validateFlowConfigValue(field: FlowConfigField, rawValue: string): stri
     if (spec.backend === "auto") {
       throw new Error(`Invalid value "${value}" for "flow.${field}": "auto" is only valid for flow.implementer.`);
     }
-    if (spec.backend !== "api") {
-      throw new Error(`Invalid value "${value}" for "flow.${field}": v1 requires an "api:<model>" spec.`);
+    if (spec.backend !== "api" && !supportsReadOnlyCliStage(spec.backend)) {
+      throw new Error(
+        `Invalid value "${value}" for "flow.${field}": expected api, codex, claude, or agy (got "${spec.backend}").`,
+      );
     }
   } else if (spec.backend === "api") {
     throw new Error(`Invalid value "${value}" for "flow.implementer": requires a CLI backend or "auto", not "api".`);
@@ -282,6 +297,16 @@ export function loadUserConfig(aihubHome: string): UserConfig {
         flowEntry[field] = String(rec[field]);
       }
     }
+    if (rec.readOnlyMcp !== undefined) {
+      try {
+        const validated = validateReadOnlyMcpAllowlist(rec.readOnlyMcp, 'saved config "flow.readOnlyMcp"');
+        if (Object.keys(validated).length > 0) {
+          flowEntry.readOnlyMcp = validated;
+        }
+      } catch (err) {
+        flowEntry.readOnlyMcpError = err instanceof Error ? err.message : String(err);
+      }
+    }
     if (Object.keys(flowEntry).length > 0) {
       flow = flowEntry;
     }
@@ -312,8 +337,17 @@ export function initUserConfigFile(aihubHome: string, force = false): { path: st
 
 function serializeUserConfig(cfg: UserConfig): string {
   const out: Record<string, unknown> = { defaults: cfg.defaults };
-  if (cfg.flow && Object.keys(cfg.flow).length > 0) {
-    out.flow = cfg.flow;
+  if (cfg.flow) {
+    const cleanFlow: Record<string, unknown> = {};
+    for (const field of ALL_FLOW_FIELDS) {
+      if (cfg.flow[field] !== undefined) cleanFlow[field] = cfg.flow[field];
+    }
+    if (cfg.flow.readOnlyMcp && Object.keys(cfg.flow.readOnlyMcp).length > 0) {
+      cleanFlow.readOnlyMcp = cfg.flow.readOnlyMcp;
+    }
+    if (Object.keys(cleanFlow).length > 0) {
+      out.flow = cleanFlow;
+    }
   }
   return JSON.stringify(out, null, 2) + "\n";
 }
@@ -441,6 +475,14 @@ export function runConfigCommand(opts: RunConfigOptions): number {
         if (cfg.flow[field] !== undefined) {
           write(`  flow.${field.padEnd(12)} ${cfg.flow[field]}\n`);
         }
+      }
+      if (cfg.flow.readOnlyMcp && Object.keys(cfg.flow.readOnlyMcp).length > 0) {
+        const formatted = Object.entries(cfg.flow.readOnlyMcp)
+          .map(([srv, tools]) => `${srv}:${tools.join(",")}`)
+          .join("; ");
+        write(`  flow.${"readOnlyMcp".padEnd(12)} ${formatted}\n`);
+      } else if (cfg.flow.readOnlyMcpError) {
+        write(`  flow.${"readOnlyMcp".padEnd(12)} (invalid: ${cfg.flow.readOnlyMcpError})\n`);
       }
     }
     return 0;
