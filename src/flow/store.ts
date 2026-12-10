@@ -6,6 +6,7 @@ import {
   isSensitiveRepoPath,
   scrubFlowOutput,
   withheldPathNotice,
+  type ReadOnlyMcpAllowlist,
   type RoleSpec,
   type StageCostRecord,
 } from "./spec.js";
@@ -19,6 +20,27 @@ export interface GitBaseline {
   branch: string | null;
   dirtyTrackedFiles: string[];
   untrackedFiles: Record<string, string>;
+}
+
+export interface SemanticFileEntry {
+  status?: string;
+  type: "file" | "symlink" | "missing" | "other";
+  size: number;
+  mode: number;
+  sha256?: string;
+  symlinkTarget?: string;
+}
+
+export interface RepoMutationFingerprint {
+  version: 1;
+  isGitRepo: boolean;
+  headCommit: string | null;
+  headFileSha256: string | null;
+  gitConfigSha256: string | null;
+  stageIndexSha256: string | null;
+  worktreeFiles: Record<string, SemanticFileEntry>;
+  ignoredFiles: Record<string, SemanticFileEntry>;
+  untrackedIgnoredDirs: string[];
 }
 
 export interface FlowRunRoles {
@@ -48,6 +70,13 @@ export interface FlowState {
   baseline: GitBaseline;
   costs: StageCostRecord[];
   totalEstimatedUsd: number;
+  userVerifyCmds?: string[];
+  readOnlyMcp?: ReadOnlyMcpAllowlist;
+  readonlyTimeoutSec?: number;
+  implTimeoutSec?: number;
+  verifyTimeoutSec?: number;
+  pendingReadOnlyBaseline?: RepoMutationFingerprint;
+  pendingReadOnlyMutations?: string[];
 }
 
 export interface NewUntrackedFileSnapshot {
@@ -125,6 +154,310 @@ function sha256File(absPath: string): string {
     return crypto.createHash("sha256").update(buf).digest("hex");
   } catch {
     return "unreadable";
+  }
+}
+
+function runGitStrict(repoRoot: string, args: readonly string[]): string {
+  return execFileSync("git", [...args], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 32 * 1024 * 1024,
+  });
+}
+
+function sha256FileStreamingStrict(absPath: string): string {
+  const hash = crypto.createHash("sha256");
+  const fd = fs.openSync(absPath, "r");
+  try {
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      hash.update(buf.subarray(0, n));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+function captureSemanticEntry(absPath: string, status?: string): SemanticFileEntry {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(absPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return status !== undefined
+        ? { status, type: "missing", size: 0, mode: 0 }
+        : { type: "missing", size: 0, mode: 0 };
+    }
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    const symlinkTarget = fs.readlinkSync(absPath);
+    return status !== undefined
+      ? { status, type: "symlink", size: symlinkTarget.length, mode: st.mode & 0o7777, symlinkTarget }
+      : { type: "symlink", size: symlinkTarget.length, mode: st.mode & 0o7777, symlinkTarget };
+  }
+  if (st.isFile()) {
+    const sha256 = sha256FileStreamingStrict(absPath);
+    return status !== undefined
+      ? { status, type: "file", size: st.size, mode: st.mode & 0o7777, sha256 }
+      : { type: "file", size: st.size, mode: st.mode & 0o7777, sha256 };
+  }
+  return status !== undefined
+    ? { status, type: "other", size: st.size, mode: st.mode & 0o7777 }
+    : { type: "other", size: st.size, mode: st.mode & 0o7777 };
+}
+
+const SKIPPED_LARGE_IGNORED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".venv",
+  "venv",
+  "target",
+  ".next",
+  "dist",
+  "build",
+]);
+const MAX_IGNORED_WALK_FILES = 2_000;
+const MAX_NONGIT_WALK_FILES = 20_000;
+
+function parseGitPorcelainZ(raw: string): Array<{ status: string; path: string }> {
+  const tokens = raw.split("\0");
+  const out: Array<{ status: string; path: string }> = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    if (tok.length < 4) continue;
+    const status = tok.slice(0, 2);
+    const relPath = tok.slice(3);
+    if (!relPath) continue;
+    out.push({ status, path: relPath });
+    // Rename/copy entries carry an extra NUL-terminated source path immediately following
+    if (status[0] === "R" || status[0] === "C" || status[1] === "R" || status[1] === "C") {
+      i++;
+    }
+  }
+  return out;
+}
+
+function walkDirectorySemantic(
+  rootDir: string,
+  startRel: string,
+  outMap: Record<string, SemanticFileEntry>,
+  maxFiles: number,
+  state: { count: number; capped: boolean },
+  skipDirNames?: Set<string>,
+  skippedDirsOut?: Set<string>,
+): void {
+  const stack: string[] = [startRel];
+  while (stack.length > 0) {
+    const relDir = stack.pop()!;
+    const absDir = relDir ? path.join(rootDir, relDir) : rootDir;
+    const entries = fs.readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+      const childAbs = path.join(rootDir, childRel);
+      const st = fs.lstatSync(childAbs);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        if (skipDirNames?.has(entry.name)) {
+          skippedDirsOut?.add(childRel);
+          continue;
+        }
+        stack.push(childRel);
+        continue;
+      }
+      if (state.count >= maxFiles) {
+        state.capped = true;
+        skippedDirsOut?.add(relDir || ".");
+        return;
+      }
+      state.count++;
+      outMap[childRel] = captureSemanticEntry(childAbs);
+    }
+  }
+}
+
+export function captureRepoMutationFingerprint(repoRoot: string): RepoMutationFingerprint {
+  const realRoot = fs.realpathSync(repoRoot);
+  const inside = runGitSafe(realRoot, ["rev-parse", "--is-inside-work-tree"]);
+  if (inside?.trim() !== "true") {
+    const worktreeFiles: Record<string, SemanticFileEntry> = {};
+    const state = { count: 0, capped: false };
+    walkDirectorySemantic(realRoot, "", worktreeFiles, MAX_NONGIT_WALK_FILES, state);
+    if (state.capped) {
+      throw new Error(
+        `Non-Git workspace exceeded ${MAX_NONGIT_WALK_FILES.toLocaleString()} files; cannot build semantic read-only snapshot safely.`,
+      );
+    }
+    return {
+      version: 1,
+      isGitRepo: false,
+      headCommit: null,
+      headFileSha256: null,
+      gitConfigSha256: null,
+      stageIndexSha256: null,
+      worktreeFiles,
+      ignoredFiles: {},
+      untrackedIgnoredDirs: [],
+    };
+  }
+
+  // Resolve HEAD and config via --git-path so linked worktrees (whose config lives in common git dir) work identically
+  const headPathRel = runGitStrict(realRoot, ["rev-parse", "--git-path", "HEAD"]).trim();
+  const configPathRel = runGitStrict(realRoot, ["rev-parse", "--git-path", "config"]).trim();
+  const headFileAbs = path.resolve(realRoot, headPathRel);
+  const configFileAbs = path.resolve(realRoot, configPathRel);
+
+  const headFileSha256 = sha256FileStreamingStrict(headFileAbs);
+  const gitConfigSha256 = sha256FileStreamingStrict(configFileAbs);
+
+  // HEAD commit SHA (null on unborn branch with no commits yet)
+  const headCommitRaw = runGitSafe(realRoot, ["rev-parse", "--verify", "HEAD"]);
+  const headCommit = headCommitRaw ? headCommitRaw.trim() : null;
+
+  // Semantic index snapshot: mode + blob OID + stage + path (immune to stat-cache refreshes from `git status`)
+  const stageRaw = runGitStrict(realRoot, ["ls-files", "--stage", "-z"]);
+  const stageIndexSha256 = crypto.createHash("sha256").update(stageRaw, "utf8").digest("hex");
+
+  const porcelain = runGitStrict(realRoot, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+    "--ignored=matching",
+  ]);
+  const entries = parseGitPorcelainZ(porcelain);
+
+  const worktreeFiles: Record<string, SemanticFileEntry> = {};
+  const ignoredFiles: Record<string, SemanticFileEntry> = {};
+  const skippedIgnoredDirs = new Set<string>();
+  const ignoredWalkState = { count: 0, capped: false };
+
+  for (const item of entries) {
+    if (item.status !== "!!") {
+      const rel = item.path.replace(/\/+$/, "");
+      worktreeFiles[rel] = captureSemanticEntry(path.join(realRoot, rel), item.status);
+      continue;
+    }
+
+    const rel = item.path.replace(/\/+$/, "");
+    const abs = path.join(realRoot, rel);
+    const st = fs.lstatSync(abs);
+    if (st.isDirectory() && !st.isSymbolicLink()) {
+      const base = path.posix.basename(rel);
+      if (SKIPPED_LARGE_IGNORED_DIRS.has(base)) {
+        skippedIgnoredDirs.add(rel);
+        continue;
+      }
+      if (ignoredWalkState.capped) {
+        skippedIgnoredDirs.add(rel);
+        continue;
+      }
+      walkDirectorySemantic(
+        realRoot,
+        rel,
+        ignoredFiles,
+        MAX_IGNORED_WALK_FILES,
+        ignoredWalkState,
+        SKIPPED_LARGE_IGNORED_DIRS,
+        skippedIgnoredDirs,
+      );
+      if (ignoredWalkState.capped) {
+        skippedIgnoredDirs.add(rel);
+      }
+    } else {
+      if (ignoredWalkState.count >= MAX_IGNORED_WALK_FILES) {
+        ignoredWalkState.capped = true;
+        skippedIgnoredDirs.add(path.posix.dirname(rel) || ".");
+      } else {
+        ignoredWalkState.count++;
+        ignoredFiles[rel] = captureSemanticEntry(abs);
+      }
+    }
+  }
+
+  return {
+    version: 1,
+    isGitRepo: true,
+    headCommit,
+    headFileSha256,
+    gitConfigSha256,
+    stageIndexSha256,
+    worktreeFiles,
+    ignoredFiles,
+    untrackedIgnoredDirs: [...skippedIgnoredDirs].sort(),
+  };
+}
+
+function semanticEntriesEqual(a: SemanticFileEntry, b: SemanticFileEntry): boolean {
+  return (
+    a.status === b.status &&
+    a.type === b.type &&
+    a.size === b.size &&
+    a.mode === b.mode &&
+    a.sha256 === b.sha256 &&
+    a.symlinkTarget === b.symlinkTarget
+  );
+}
+
+export function diffRepoFingerprints(
+  before: RepoMutationFingerprint,
+  after: RepoMutationFingerprint,
+): string[] {
+  const diffs: string[] = [];
+  if (before.isGitRepo !== after.isGitRepo) {
+    diffs.push(`git:repo-state (${before.isGitRepo} -> ${after.isGitRepo})`);
+  }
+  if (before.headCommit !== after.headCommit || before.headFileSha256 !== after.headFileSha256) {
+    diffs.push(`git:HEAD (${before.headCommit ?? "unborn"} -> ${after.headCommit ?? "unborn"})`);
+  }
+  if (before.gitConfigSha256 !== after.gitConfigSha256) {
+    diffs.push("git:config (modified)");
+  }
+  if (before.stageIndexSha256 !== after.stageIndexSha256) {
+    diffs.push("git:stage-index (staged entries or blobs changed)");
+  }
+
+  const diffMap = (
+    prefix: string,
+    aMap: Record<string, SemanticFileEntry>,
+    bMap: Record<string, SemanticFileEntry>,
+  ) => {
+    const keys = new Set([...Object.keys(aMap), ...Object.keys(bMap)]);
+    for (const k of [...keys].sort()) {
+      const a = aMap[k];
+      const b = bMap[k];
+      if (!a && b) {
+        diffs.push(`${prefix}:${k} (added)`);
+      } else if (a && !b) {
+        diffs.push(`${prefix}:${k} (removed)`);
+      } else if (a && b && !semanticEntriesEqual(a, b)) {
+        diffs.push(`${prefix}:${k} (modified)`);
+      }
+    }
+  };
+
+  diffMap("worktree", before.worktreeFiles, after.worktreeFiles);
+  diffMap("ignored", before.ignoredFiles, after.ignoredFiles);
+
+  const beforeSkipped = before.untrackedIgnoredDirs.join("\0");
+  const afterSkipped = after.untrackedIgnoredDirs.join("\0");
+  if (beforeSkipped !== afterSkipped) {
+    diffs.push("ignored-dirs (skipped ignored directory set changed)");
+  }
+
+  return diffs;
+}
+
+export function resolveGitToplevel(dir: string): string | null {
+  const top = runGitSafe(dir, ["rev-parse", "--show-toplevel"]);
+  if (!top || !top.trim()) return null;
+  try {
+    return fs.realpathSync(top.trim());
+  } catch {
+    return path.resolve(top.trim());
   }
 }
 
@@ -325,6 +658,11 @@ export interface CreateFlowRunOptions {
   maxPlanRounds: number;
   maxVerifyRounds: number;
   maxUsd: number;
+  userVerifyCmds?: string[];
+  readOnlyMcp?: ReadOnlyMcpAllowlist;
+  readonlyTimeoutSec?: number;
+  implTimeoutSec?: number;
+  verifyTimeoutSec?: number;
   now?: Date;
 }
 
@@ -364,6 +702,11 @@ export function createFlowRun(opts: CreateFlowRunOptions): { runDir: string; sta
     baseline: opts.baseline,
     costs: [],
     totalEstimatedUsd: 0,
+    ...(opts.userVerifyCmds && opts.userVerifyCmds.length > 0 ? { userVerifyCmds: [...opts.userVerifyCmds] } : {}),
+    ...(opts.readOnlyMcp && Object.keys(opts.readOnlyMcp).length > 0 ? { readOnlyMcp: opts.readOnlyMcp } : {}),
+    ...(opts.readonlyTimeoutSec !== undefined ? { readonlyTimeoutSec: opts.readonlyTimeoutSec } : {}),
+    ...(opts.implTimeoutSec !== undefined ? { implTimeoutSec: opts.implTimeoutSec } : {}),
+    ...(opts.verifyTimeoutSec !== undefined ? { verifyTimeoutSec: opts.verifyTimeoutSec } : {}),
   };
   writeRunState(runDir, state);
   writeRunArtifact(runDir, "task.md", `# Task\n\n${opts.task.trim()}\n`);

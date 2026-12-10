@@ -7,7 +7,186 @@ import { OPENCODE_DEFAULT_MODEL } from "../adapters/opencode.js";
 import { scrubSecrets } from "../redact.js";
 
 export type FlowCliBackend = "claude" | "codex" | "agy" | "dsh" | "opencode";
+export type ReadOnlyCliBackend = "codex" | "claude" | "agy";
 export type FlowBackend = "api" | FlowCliBackend;
+
+export type ReadOnlyMcpAllowlist = Record<string, string[]>;
+
+export interface AcceptanceCriterionItem {
+  id: string;
+  text: string;
+}
+
+export function supportsReadOnlyCliStage(backend: FlowBackend): backend is ReadOnlyCliBackend {
+  return backend === "codex" || backend === "claude" || backend === "agy";
+}
+
+export function formatReadOnlyMcpSummary(readOnlyMcp?: ReadOnlyMcpAllowlist): string {
+  if (!readOnlyMcp) return "MCP disabled";
+  const entries = Object.entries(readOnlyMcp)
+    .filter(([, tools]) => tools.length > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (entries.length === 0) return "MCP disabled";
+  return `MCP allowlist: ${entries.map(([srv, tools]) => `${srv}:${tools.join(",")}`).join("; ")}`;
+}
+
+export function readOnlyPermissionSummary(
+  backend: ReadOnlyCliBackend,
+  readOnlyMcp?: ReadOnlyMcpAllowlist,
+): string {
+  const mcp = formatReadOnlyMcpSummary(readOnlyMcp);
+  switch (backend) {
+    case "codex":
+      return `codex exec -s read-only (ephemeral CODEX_HOME, untrusted project, hooks/plugins off; ${mcp})`;
+    case "claude":
+      return `claude -p --permission-mode dontAsk --setting-sources "" (Read/Glob/Grep only; ${mcp})`;
+    case "agy":
+      return `agy --sandbox --input-format stream-json (ephemeral HOME, write/command/web denied; ${mcp})`;
+  }
+}
+
+const MCP_IDENT_RE = /^[A-Za-z0-9._-]+$/;
+
+export function parseRoMcpFlag(raw: string): { server: string; tools: string[] } {
+  const trimmed = raw.trim();
+  const colonIdx = trimmed.indexOf(":");
+  if (colonIdx <= 0 || colonIdx === trimmed.length - 1) {
+    throw new Error(
+      `Invalid --ro-mcp value "${raw}": expected "<server>:<tool1,tool2>" (explicit tool names required; wildcards are not allowed).`,
+    );
+  }
+  const server = trimmed.slice(0, colonIdx).trim();
+  const toolsPart = trimmed.slice(colonIdx + 1).trim();
+  if (!MCP_IDENT_RE.test(server)) {
+    throw new Error(
+      `Invalid MCP server name "${server}" in --ro-mcp "${raw}": expected letters, digits, ".", "_", or "-".`,
+    );
+  }
+  const tools = toolsPart
+    .split(",")
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0);
+  if (tools.length === 0) {
+    throw new Error(`Invalid --ro-mcp value "${raw}": specify at least one explicit tool name after "${server}:".`);
+  }
+  for (const tool of tools) {
+    if (!MCP_IDENT_RE.test(tool)) {
+      throw new Error(
+        `Invalid MCP tool name "${tool}" in --ro-mcp "${raw}": wildcards and special characters are not allowed.`,
+      );
+    }
+  }
+  return { server, tools: [...new Set(tools)] };
+}
+
+export function validateReadOnlyMcpAllowlist(raw: unknown, sourceLabel: string): ReadOnlyMcpAllowlist {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`Invalid ${sourceLabel}: expected an object mapping "<server>" to an array of tool names.`);
+  }
+  const out: ReadOnlyMcpAllowlist = {};
+  for (const [serverRaw, toolsRaw] of Object.entries(raw as Record<string, unknown>)) {
+    const server = serverRaw.trim();
+    if (!MCP_IDENT_RE.test(server)) {
+      throw new Error(
+        `Invalid ${sourceLabel}: server name "${serverRaw}" must contain only letters, digits, ".", "_", or "-".`,
+      );
+    }
+    if (!Array.isArray(toolsRaw) || toolsRaw.length === 0) {
+      throw new Error(
+        `Invalid ${sourceLabel}.${server}: expected a non-empty array of explicit read-only tool names.`,
+      );
+    }
+    const dedup = new Set<string>();
+    for (const item of toolsRaw) {
+      if (typeof item !== "string" || !MCP_IDENT_RE.test(item.trim())) {
+        throw new Error(
+          `Invalid ${sourceLabel}.${server}: tool name "${String(item)}" must be an explicit identifier (no wildcards or whitespace).`,
+        );
+      }
+      dedup.add(item.trim());
+    }
+    out[server] = [...dedup];
+  }
+  return out;
+}
+
+export function mergeRoMcpFlags(flags: readonly string[]): ReadOnlyMcpAllowlist | undefined {
+  if (flags.length === 0) return undefined;
+  const merged: Record<string, Set<string>> = {};
+  for (const raw of flags) {
+    const { server, tools } = parseRoMcpFlag(raw);
+    if (!merged[server]) merged[server] = new Set<string>();
+    for (const t of tools) merged[server]!.add(t);
+  }
+  const out: ReadOnlyMcpAllowlist = {};
+  for (const [srv, set] of Object.entries(merged)) {
+    out[srv] = [...set];
+  }
+  return out;
+}
+
+export const REVIEW_VERDICT_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    verdict: { type: "string", enum: ["approve", "revise", "escalate"] },
+    summary: { type: "string" },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          severity: { type: "string", enum: ["blocker", "major", "minor", "followup"] },
+          location: { type: "string" },
+          issue: { type: "string" },
+          suggestion: { type: "string" },
+        },
+        required: ["id", "severity", "location", "issue", "suggestion"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["verdict", "summary", "findings"],
+  additionalProperties: false,
+} as const;
+
+export const VERIFY_VERDICT_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    verdict: { type: "string", enum: ["pass", "fail"] },
+    summary: { type: "string" },
+    criteria: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          criterion: { type: "string" },
+          status: { type: "string", enum: ["pass", "fail", "unverified"] },
+          evidence: { type: "string" },
+        },
+        required: ["criterion", "status", "evidence"],
+        additionalProperties: false,
+      },
+    },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          severity: { type: "string", enum: ["blocker", "major", "minor", "followup"] },
+          location: { type: "string" },
+          issue: { type: "string" },
+          suggestion: { type: "string" },
+        },
+        required: ["id", "severity", "location", "issue", "suggestion"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["verdict", "summary", "criteria", "findings"],
+  additionalProperties: false,
+} as const;
 
 export interface RoleSpec {
   backend: FlowBackend;
@@ -52,7 +231,7 @@ export interface VerifyCriterion {
 }
 
 export interface VerifyVerdict {
-  verdict: "pass" | "fail";
+  verdict: "pass" | "fail" | "unverified";
   summary: string;
   criteria: VerifyCriterion[];
   findings: ReviewFinding[];
@@ -325,6 +504,340 @@ export function normalizeVerifyVerdict(raw: unknown): VerifyVerdict {
     criteria,
     findings,
   };
+}
+
+export interface ParsedAcceptanceCriteria {
+  sectionPresent: boolean;
+  items: AcceptanceCriterionItem[];
+}
+
+export function parseAcceptanceCriteriaSection(planMarkdown: string): ParsedAcceptanceCriteria {
+  const lines = planMarkdown.split(/\r?\n/);
+  let sectionPresent = false;
+  let inSection = false;
+  let inFence = false;
+  const rawItems: Array<{ explicitId: string | null; text: string }> = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+
+    if (/^##\s+/.test(trimmed)) {
+      if (inSection) break;
+      if (/^##\s+acceptance\s+criteria\b/i.test(trimmed)) {
+        sectionPresent = true;
+        inSection = true;
+      }
+      continue;
+    }
+    if (!inSection || !trimmed) continue;
+
+    // Match bullet (`- `, `* `, `+ `, `- [ ] `) or numbered (`1. `, `1) `) items,
+    // OR plain lines starting with an explicit ACn label (`AC1: ...`, `**AC1:** ...`, `[AC1] ...`),
+    // OR markdown table rows starting with `| AC1 | ... |`.
+    const explicitIdRe = /^\*{0,2}\[?(AC\d+)\]?(?:[:.)\-–—]\*{1,2}|\*{0,2}\s*[:.)\-–—]|\*{0,2}\s+)\s*(.+)$/i;
+    const listMatch = /^(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)(.+)$/.exec(trimmed);
+    let body: string | null = null;
+    let explicitId: string | null = null;
+
+    if (listMatch && listMatch[1]) {
+      body = listMatch[1].trim();
+      const explicitMatch = explicitIdRe.exec(body);
+      if (explicitMatch && explicitMatch[1] && explicitMatch[2]) {
+        explicitId = explicitMatch[1].toUpperCase();
+        body = explicitMatch[2].trim();
+      }
+    } else {
+      // Plain `AC1: ...` / `**AC1:** ...` / `[AC1] ...` / `### AC1: ...` line (no bullet prefix)
+      const withoutSubheading = trimmed.replace(/^#{3,6}\s+/, "");
+      const plainExplicit = explicitIdRe.exec(withoutSubheading);
+      if (plainExplicit && plainExplicit[1] && plainExplicit[2]) {
+        explicitId = plainExplicit[1].toUpperCase();
+        body = plainExplicit[2].trim();
+      } else if (trimmed.startsWith("|")) {
+        // Markdown table row: `| AC1 | description |`
+        const cells = trimmed
+          .split("|")
+          .slice(1, -1)
+          .map((c) => c.trim());
+        if (cells.length >= 2) {
+          const cellId = /^\*{0,2}\[?(AC\d+)\]?\*{0,2}$/i.exec(cells[0]!);
+          const desc = cells.slice(1).join(" — ").trim();
+          if (cellId && cellId[1] && desc && !/^[-:\s|]+$/.test(desc)) {
+            explicitId = cellId[1].toUpperCase();
+            body = desc;
+          }
+        }
+      }
+    }
+
+    if (!body) continue;
+    rawItems.push({ explicitId, text: body });
+  }
+
+  // Reserve explicit IDs first so unlabeled items and colliding duplicate IDs never reuse an ACn ID
+  const reservedIds = new Set<string>();
+  for (const item of rawItems) {
+    if (item.explicitId) reservedIds.add(item.explicitId);
+  }
+  const emittedIds = new Set<string>();
+  let nextSeq = 1;
+  const nextUniqueId = (): string => {
+    while (reservedIds.has(`AC${nextSeq}`) || emittedIds.has(`AC${nextSeq}`)) {
+      nextSeq++;
+    }
+    const id = `AC${nextSeq}`;
+    nextSeq++;
+    return id;
+  };
+
+  const items: AcceptanceCriterionItem[] = [];
+  for (const item of rawItems) {
+    let id: string;
+    if (item.explicitId && !emittedIds.has(item.explicitId)) {
+      id = item.explicitId;
+    } else {
+      id = nextUniqueId();
+    }
+    emittedIds.add(id);
+    items.push({ id, text: item.text });
+  }
+  return { sectionPresent, items };
+}
+
+export function extractAcceptanceCriteria(planMarkdown: string): AcceptanceCriterionItem[] {
+  return parseAcceptanceCriteriaSection(planMarkdown).items;
+}
+
+function extractExplicitAcIds(text: string): string[] {
+  const matches = text.match(/\bAC\d+\b/gi) ?? [];
+  return [...new Set(matches.map((m) => m.toUpperCase()))];
+}
+
+/**
+ * Strict exact-ID matching for plan-defined acceptance criteria.
+ * When `plan.md` defines acceptance criteria, every required criterion MUST be
+ * covered by a distinct verdict entry citing its exact `ACn` ID (never fuzzy
+ * substring or token-overlap prose matching).
+ */
+function criterionMatchesExpected(
+  reported: string,
+  expected: AcceptanceCriterionItem,
+): boolean {
+  const explicitIds = extractExplicitAcIds(reported);
+  const expectedId = expected.id.trim().toUpperCase();
+  return explicitIds.length === 1 && explicitIds[0] === expectedId;
+}
+
+/**
+ * Maximum bipartite matching (Kuhn's augmenting path) ensuring every expected
+ * acceptance criterion maps to a DISTINCT reported verdict criterion entry.
+ */
+function findMissingCriteriaDistinct(
+  expectedCriteria: readonly AcceptanceCriterionItem[],
+  reportedCriteria: readonly VerifyCriterion[],
+): AcceptanceCriterionItem[] {
+  const adj: number[][] = expectedCriteria.map((exp) => {
+    const edges: number[] = [];
+    for (let j = 0; j < reportedCriteria.length; j++) {
+      if (criterionMatchesExpected(reportedCriteria[j]!.criterion, exp)) {
+        edges.push(j);
+      }
+    }
+    return edges;
+  });
+
+  // matchRight[j] = index of expectedCriteria matched to reportedCriteria[j]
+  const matchRight = new Array<number>(reportedCriteria.length).fill(-1);
+  const tryAugment = (leftIdx: number, seen: Set<number>): boolean => {
+    for (const rightIdx of adj[leftIdx]!) {
+      if (seen.has(rightIdx)) continue;
+      seen.add(rightIdx);
+      if (matchRight[rightIdx] === -1 || tryAugment(matchRight[rightIdx]!, seen)) {
+        matchRight[rightIdx] = leftIdx;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const matchedLeft = new Set<number>();
+  for (let i = 0; i < expectedCriteria.length; i++) {
+    if (tryAugment(i, new Set<number>())) {
+      matchedLeft.add(i);
+    }
+  }
+
+  const missing: AcceptanceCriterionItem[] = [];
+  for (let i = 0; i < expectedCriteria.length; i++) {
+    if (!matchedLeft.has(i)) missing.push(expectedCriteria[i]!);
+  }
+  return missing;
+}
+
+function validateStrictFindingsArray(raw: unknown, label: string): void {
+  if (!Array.isArray(raw)) {
+    throw new Error(`${label} must include a "findings" array.`);
+  }
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`${label}.findings[${i}] must be a JSON object.`);
+    }
+    const rec = item as Record<string, unknown>;
+    const sev = typeof rec.severity === "string" ? rec.severity.trim().toLowerCase() : "";
+    if (!VALID_SEVERITIES.has(sev as FindingSeverity)) {
+      throw new Error(
+        `${label}.findings[${i}].severity "${String(rec.severity)}" must be blocker, major, minor, or followup.`,
+      );
+    }
+    if (typeof rec.location !== "string" || !rec.location.trim()) {
+      throw new Error(`${label}.findings[${i}].location must be a non-empty string.`);
+    }
+    if (typeof rec.issue !== "string" || !rec.issue.trim()) {
+      throw new Error(`${label}.findings[${i}].issue must be a non-empty string.`);
+    }
+  }
+}
+
+export function validateStrictReviewVerdictRaw(raw: unknown): ReviewVerdict {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Review verdict must be a JSON object.");
+  }
+  const rec = raw as Record<string, unknown>;
+  const rawVerdict = typeof rec.verdict === "string" ? rec.verdict.trim().toLowerCase() : "";
+  if (rawVerdict !== "approve" && rawVerdict !== "revise" && rawVerdict !== "escalate") {
+    throw new Error(`Invalid review verdict "${String(rec.verdict)}": expected approve, revise, or escalate.`);
+  }
+  if (typeof rec.summary !== "string" || !rec.summary.trim()) {
+    throw new Error('Review verdict must include a non-empty "summary" string.');
+  }
+  validateStrictFindingsArray(rec.findings, "Review verdict");
+  const rawFindings = rec.findings as unknown[];
+  if (rawVerdict === "revise" && rawFindings.length === 0) {
+    throw new Error(
+      'Review verdict returned "revise" with empty "findings"; refusing to normalize a missing-findings revise into approve.',
+    );
+  }
+  return normalizeReviewVerdict(raw);
+}
+
+export function validateStrictVerifyVerdictRaw(
+  raw: unknown,
+  expectedCriteria: readonly AcceptanceCriterionItem[] = [],
+): VerifyVerdict {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Verify verdict must be a JSON object.");
+  }
+  const rec = raw as Record<string, unknown>;
+  const rawVerdict = typeof rec.verdict === "string" ? rec.verdict.trim().toLowerCase() : "";
+  if (rawVerdict !== "pass" && rawVerdict !== "fail") {
+    throw new Error(`Invalid verify verdict "${String(rec.verdict)}": expected pass or fail.`);
+  }
+  if (typeof rec.summary !== "string" || !rec.summary.trim()) {
+    throw new Error('Verify verdict must include a non-empty "summary" string.');
+  }
+  validateStrictFindingsArray(rec.findings, "Verify verdict");
+  if (!Array.isArray(rec.criteria)) {
+    throw new Error('Verify verdict must include a "criteria" array.');
+  }
+  for (let i = 0; i < rec.criteria.length; i++) {
+    const item = rec.criteria[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`Verify verdict.criteria[${i}] must be a JSON object.`);
+    }
+    const c = item as Record<string, unknown>;
+    if (typeof c.criterion !== "string" || !c.criterion.trim()) {
+      throw new Error(`Verify verdict.criteria[${i}].criterion must be a non-empty string.`);
+    }
+    const st = typeof c.status === "string" ? c.status.trim().toLowerCase() : "";
+    if (st !== "pass" && st !== "fail" && st !== "unverified") {
+      throw new Error(
+        `Verify verdict.criteria[${i}].status "${String(c.status)}" must be pass, fail, or unverified.`,
+      );
+    }
+    if (typeof c.evidence !== "string") {
+      throw new Error(`Verify verdict.criteria[${i}].evidence must be a string.`);
+    }
+  }
+
+  const normalized = normalizeVerifyVerdict(raw);
+
+  // Reject any single verdict entry that conflates multiple distinct ACn IDs (e.g. "AC1 and AC2")
+  // and reject duplicate ACn IDs across separate verdict entries.
+  const seenAcIds = new Set<string>();
+  for (let i = 0; i < normalized.criteria.length; i++) {
+    const ids = extractExplicitAcIds(normalized.criteria[i]!.criterion);
+    if (ids.length > 1) {
+      throw new Error(
+        `Verify verdict.criteria[${i}] combines multiple acceptance criteria (${ids.join(", ")}); report one distinct entry per criterion.`,
+      );
+    }
+    if (ids.length === 1) {
+      const id = ids[0]!;
+      if (seenAcIds.has(id)) {
+        throw new Error(
+          `Verify verdict.criteria[${i}] duplicates acceptance criterion ID ${id}; report each acceptance criterion ID at most once.`,
+        );
+      }
+      seenAcIds.add(id);
+    }
+  }
+
+  if (expectedCriteria.length > 0) {
+    const seenExpectedIds = new Set<string>();
+    for (const exp of expectedCriteria) {
+      const normId = exp.id.trim().toUpperCase();
+      if (normId && seenExpectedIds.has(normId)) {
+        throw new Error(
+          `Expected acceptance criteria contain duplicate ID ${normId}; every acceptance criterion must have a unique ID.`,
+        );
+      }
+      if (normId) seenExpectedIds.add(normId);
+    }
+    const missing = findMissingCriteriaDistinct(expectedCriteria, normalized.criteria);
+    if (missing.length > 0) {
+      throw new Error(
+        `Verify verdict is missing a distinct criterion entry for required acceptance criteria from plan.md: ${missing.map((m) => `${m.id} (${m.text})`).join("; ")}`,
+      );
+    }
+  } else if (rawVerdict === "pass" && normalized.criteria.length === 0) {
+    throw new Error(
+      'Verify verdict returned "pass" with an empty "criteria" array; report at least one verified acceptance criterion with evidence.',
+    );
+  }
+
+  return normalized;
+}
+
+export function extractJsonObjectFromText(rawText: string): unknown {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    throw new Error("Expected JSON output but received empty text.");
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // Try ```json ... ``` fenced block
+    const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+    if (fence && fence[1]) {
+      try {
+        return JSON.parse(fence[1].trim());
+      } catch {
+        // fall through to brace scan
+      }
+    }
+    const firstBrace = trimmed.indexOf("{");
+    const lastBrace = trimmed.lastIndexOf("}");
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error(`Could not extract valid JSON object from CLI output: ${trimmed.slice(0, 200)}`);
+  }
 }
 
 // Sensitive-path denylist shared by read_file, list_files, search_text, git_diff, and untracked snapshots.

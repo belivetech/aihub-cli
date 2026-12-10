@@ -35,7 +35,7 @@ export interface CodexInvocation {
   codexHome: string;
 }
 
-function renderManagedCodexHeader(apiOrigin: string): string {
+export function renderManagedCodexHeader(apiOrigin: string): string {
   const baseUrl = `${apiOrigin}/api/v1`;
   return [
     "# Managed by aihub — pass model/effort or ad-hoc overrides via codex -m / -c flags",

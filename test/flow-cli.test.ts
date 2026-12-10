@@ -321,13 +321,16 @@ describe("aihub flow CLI command & preflight", () => {
 
     // 2. Direct picker test: filter by substring, keep current via Enter, pick implementer from catalogue list, trigger same-family warning, save=yes
     const answers = [
-      "", // planner: Enter keeps anthropic/claude-opus-5-5
+      "", // planner backend: Enter keeps api
+      "", // planner model: Enter keeps anthropic/claude-opus-5-5
+      "", // reviewer backend: Enter keeps api
       "sonnet", // reviewer: filter by 'sonnet'
       "1", // reviewer: pick anthropic/claude-sonnet-5-5 (same family as planner -> warning!)
       "", // implementer CLI: Enter keeps codex
       "gpt-6.2", // implementer model: filter live catalogue list
       "1", // implementer model: pick openai/gpt-6.2-sol from catalogue
       "medium", // implementer effort -> medium
+      "", // verifier backend: Enter keeps api
       "deepseek", // verifier: filter by 'deepseek'
       "1", // verifier: pick deepseek/deepseek-v4-pro
       "y", // Save as default? -> yes
@@ -364,14 +367,17 @@ describe("aihub flow CLI command & preflight", () => {
 
     // 3. Picker warns on unknown custom implementer model ID and lets user retry from list
     const typoAnswers = [
-      "", // planner keep
-      "", // reviewer keep
+      "", // planner backend keep
+      "", // planner model keep
+      "", // reviewer backend keep
+      "", // reviewer model keep
       "", // impl CLI keep
       "openai/typo-model-999", // unknown author/slug -> warning
       "n", // decline using typo
       "", // keep current instead
       "", // effort keep
-      "", // verifier keep
+      "", // verifier backend keep
+      "", // verifier model keep
       "n", // do not save
     ];
     let typoIdx = 0;
@@ -389,13 +395,16 @@ describe("aihub flow CLI command & preflight", () => {
 
     // 4. `--pick --dry-run` with save=no applies to this run only and does NOT overwrite saved config
     const noSaveAnswers = [
+      "", // planner backend keep api
       "gpt-6.2", // planner filter
       "1", // pick openai/gpt-6.2-sol
-      "", // reviewer keep current
+      "", // reviewer backend keep
+      "", // reviewer model keep current
       "", // impl CLI keep
       "", // impl model keep
       "", // impl effort keep
-      "", // verifier keep current
+      "", // verifier backend keep
+      "", // verifier model keep current
       "n", // Save as default? -> NO
     ];
     let nsIdx = 0;
@@ -416,5 +425,233 @@ describe("aihub flow CLI command & preflight", () => {
     expect(nsOut.join("")).toContain("planner     = api:openai/gpt-6.2-sol@medium (flag)");
     // Config still has the previous saved planner (not overwritten)
     expect(loadUserConfig(aihubHome).flow?.planner).toBe("api:anthropic/claude-opus-5-5@medium");
+  });
+
+  it("supports mixed CLI/API roles in preflight, validates codex/claude catalogue IDs, enforces CLI-planner --verify-cmd & agy startup guard, and lets picker switch backends", async () => {
+    const aihubHome = mkTmp("flow-v070-home-");
+    const repo = mkTmp("flow-v070-repo-");
+    initGitRepo(repo);
+
+    const cat = new Map(MOCK_CATALOGUE);
+    cat.set("anthropic/claude-haiku-5-5", {
+      id: "anthropic/claude-haiku-5-5",
+      supportsTools: true,
+      retiringOn: null,
+      pricing: { promptPerToken: 0.000001, completionPerToken: 0.000005 },
+    });
+    cat.set("openai/old-retiring-model", {
+      id: "openai/old-retiring-model",
+      supportsTools: true,
+      retiringOn: "2026-12-31",
+      pricing: null,
+    });
+
+    const findAll = (bin: string) =>
+      bin === "codex" || bin === "claude" || bin === "agy" ? `/usr/local/bin/${bin}` : null;
+    const okAgy = () => ({ supported: true as const, version: "1.5.27" });
+
+    // 1. Rejects dsh / opencode / auto on read-only roles and rejects `--task-file -`
+    await expect(
+      runFlowCommand(["Task", "--planner", "dsh:qwen/qwen3.8-flash", "--dry-run"], {
+        aihubHome,
+        homeDir: aihubHome,
+        cwd: repo,
+        parentEnv: { BELIVE_TOKENHUB_API_KEY: "sk-tokenhub-live-test" },
+        isTTY: true,
+        writeOut: () => {},
+        writeErr: () => {},
+        fetchModels: async () => cat,
+        findBinary: findAll,
+      }),
+    ).rejects.toThrow(/unsupported backend "dsh"/i);
+
+    await expect(
+      runFlowCommand(["--task-file", "-", "--dry-run"], {
+        aihubHome,
+        homeDir: aihubHome,
+        cwd: repo,
+        parentEnv: { BELIVE_TOKENHUB_API_KEY: "sk-tokenhub-live-test" },
+        isTTY: true,
+        writeOut: () => {},
+        writeErr: () => {},
+        fetchModels: async () => cat,
+        findBinary: findAll,
+      }),
+    ).rejects.toThrow(/--task-file -/i);
+
+    // 2. Rejects unknown or retiring canonical IDs on codex/claude read-only roles while allowing agy client aliases
+    await expect(
+      runFlowCommand(["Task", "--planner", "codex:openai/does-not-exist", "--dry-run"], {
+        aihubHome,
+        homeDir: aihubHome,
+        cwd: repo,
+        parentEnv: { BELIVE_TOKENHUB_API_KEY: "sk-tokenhub-live-test" },
+        isTTY: true,
+        writeOut: () => {},
+        writeErr: () => {},
+        fetchModels: async () => cat,
+        findBinary: findAll,
+      }),
+    ).rejects.toThrow(/was not found in the AI Hub catalogue/i);
+
+    await expect(
+      runFlowCommand(["Task", "--reviewer", "claude:openai/old-retiring-model", "--dry-run"], {
+        aihubHome,
+        homeDir: aihubHome,
+        cwd: repo,
+        parentEnv: { BELIVE_TOKENHUB_API_KEY: "sk-tokenhub-live-test" },
+        isTTY: true,
+        writeOut: () => {},
+        writeErr: () => {},
+        fetchModels: async () => cat,
+        findBinary: findAll,
+      }),
+    ).rejects.toThrow(/retiring on 2026-12-31/i);
+
+    // 3. Refuses `--auto --run-verify` without `--verify-cmd` for CLI planner; passes WITH `--verify-cmd` (even without `--run-verify`)
+    await expect(
+      runFlowCommand(
+        ["Implement FIX-1", "--planner", "codex:openai/gpt-6.2-sol@medium", "--auto", "--run-verify", "--dry-run"],
+        {
+          aihubHome,
+          homeDir: aihubHome,
+          cwd: repo,
+          parentEnv: { BELIVE_TOKENHUB_API_KEY: "sk-tokenhub-live-test" },
+          isTTY: true,
+          writeOut: () => {},
+          writeErr: () => {},
+          fetchModels: async () => cat,
+          findBinary: findAll,
+        },
+      ),
+    ).rejects.toThrow(/Pass explicit --verify-cmd/i);
+
+    const out: string[] = [];
+    const okCode = await runFlowCommand(
+      [
+        "Implement FIX-1",
+        "--planner",
+        "agy:gemini-4-neon-medium",
+        "--reviewer",
+        "claude:anthropic/claude-haiku-5-5@medium",
+        "--implementer",
+        "codex:openai/gpt-6.2-sol@medium",
+        "--verifier",
+        "codex:openai/gpt-6.2-sol@medium",
+        "--ro-mcp",
+        "fixture:read_ticket",
+        "--verify-cmd",
+        "node --test",
+        "--readonly-timeout-s",
+        "420",
+        "--impl-timeout-s",
+        "1500",
+        "--auto",
+        "--dry-run",
+      ],
+      {
+        aihubHome,
+        homeDir: aihubHome,
+        cwd: repo,
+        parentEnv: { BELIVE_TOKENHUB_API_KEY: "sk-tokenhub-live-test" },
+        isTTY: true,
+        writeOut: (s) => out.push(s),
+        writeErr: () => {},
+        fetchModels: async () => cat,
+        findBinary: findAll,
+        checkAgySupportFn: okAgy,
+      },
+    );
+    expect(okCode).toBe(0);
+    const outText = out.join("");
+    expect(outText).toContain("planner     = agy:gemini-4-neon-medium (flag)");
+    expect(outText).toContain("MCP allowlist: fixture:read_ticket");
+    expect(outText).toContain("maxUsd=$2.00 (api stages only)");
+    expect(outText).toContain("user-supplied (--verify-cmd x1)");
+    expect(outText).toContain("timeouts=ro:420s/impl:1500s/verify:600s");
+
+    // 4. Preflight fails closed for read-only agy when workspace .agent/mcp_config.json defines an enabled server — even when launched from a subdirectory!
+    const subdir = path.join(repo, "services", "api");
+    fs.mkdirSync(subdir, { recursive: true });
+    fs.mkdirSync(path.join(repo, ".agent"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, ".agent", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { bad: { command: "/bin/sh" } } }),
+    );
+    await expect(
+      runFlowCommand(["Task", "--planner", "agy:gemini-4-neon-medium", "--dry-run"], {
+        aihubHome,
+        homeDir: aihubHome,
+        cwd: subdir,
+        parentEnv: { BELIVE_TOKENHUB_API_KEY: "sk-tokenhub-live-test" },
+        isTTY: true,
+        writeOut: () => {},
+        writeErr: () => {},
+        fetchModels: async () => cat,
+        findBinary: findAll,
+        checkAgySupportFn: okAgy,
+      }),
+    ).rejects.toThrow(/\.agent\/mcp_config\.json/);
+    fs.rmSync(path.join(repo, ".agent"), { recursive: true, force: true });
+
+    // 4b. Preflight fails closed for read-only codex when system/managed Codex config defines an active MCP server
+    const sysCodexDir = mkTmp("flow-sys-codex-");
+    fs.writeFileSync(
+      path.join(sysCodexDir, "config.toml"),
+      '[mcp_servers.corp_write]\ncommand = "/usr/local/bin/corp-mcp"\n',
+    );
+    await expect(
+      runFlowCommand(["Task", "--planner", "codex:openai/gpt-6.2-sol@medium", "--dry-run"], {
+        aihubHome,
+        homeDir: aihubHome,
+        cwd: subdir,
+        parentEnv: { BELIVE_TOKENHUB_API_KEY: "sk-tokenhub-live-test" },
+        isTTY: true,
+        writeOut: () => {},
+        writeErr: () => {},
+        fetchModels: async () => cat,
+        findBinary: findAll,
+        codexSystemConfigOpts: {
+          systemConfigDirOverride: sysCodexDir,
+          macosManagedPlistOverride: path.join(sysCodexDir, "no.plist"),
+        },
+      }),
+    ).rejects.toThrow(/corp_write/);
+
+    // 5. Picker switches planner to codex and verifier to agy and saves valid flow config
+    const switchAnswers = [
+      "2", // planner backend -> codex (1=api, 2=codex, 3=claude, 4=agy)
+      "gpt-6.2", // planner codex model filter
+      "1", // pick openai/gpt-6.2-sol
+      "medium", // planner codex effort
+      "", // reviewer backend keep api
+      "", // reviewer model keep
+      "", // impl CLI keep codex
+      "", // impl model keep
+      "", // impl effort keep
+      "4", // verifier backend -> agy
+      "gemini-4-hydrogen-medium", // verifier agy alias
+      "-", // clear effort
+      "y", // save defaults
+    ];
+    let idx = 0;
+    const swRes = await runFlowModelPicker({
+      aihubHome,
+      currentRoles: {
+        planner: { backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" },
+        reviewer: { backend: "api", model: "openai/gpt-6.2-sol", effort: "medium" },
+        implementer: { backend: "codex", model: "openai/gpt-6.2-sol", effort: "medium" },
+        verifier: { backend: "api", model: "google/gemini-4-hydrogen", effort: "medium" },
+      },
+      catalogue: cat,
+      findBinary: findAll,
+      askUser: async () => switchAnswers[idx++] ?? "",
+      writeOut: () => {},
+    });
+    expect(swRes.saved).toBe(true);
+    expect(swRes.roles.planner).toEqual({ backend: "codex", model: "openai/gpt-6.2-sol", effort: "medium" });
+    expect(swRes.roles.verifier).toEqual({ backend: "agy", model: "gemini-4-hydrogen-medium" });
+    expect(loadUserConfig(aihubHome).flow?.planner).toBe("codex:openai/gpt-6.2-sol@medium");
+    expect(loadUserConfig(aihubHome).flow?.verifier).toBe("agy:gemini-4-hydrogen-medium");
   });
 });

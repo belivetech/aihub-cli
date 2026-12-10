@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   BUILTIN_PRESETS,
+  extractAcceptanceCriteria,
   formatRoleSpec,
   getPreset,
   isSensitiveRepoPath,
+  mergeRoMcpFlags,
   normalizeReviewVerdict,
   normalizeVerifyVerdict,
+  parseAcceptanceCriteriaSection,
+  parseRoMcpFlag,
   parseRoleSpec,
   resolveAutoImplementer,
   scrubFlowOutput,
+  supportsReadOnlyCliStage,
+  validateReadOnlyMcpAllowlist,
+  validateStrictReviewVerdictRaw,
+  validateStrictVerifyVerdictRaw,
   withheldPathNotice,
 } from "../src/flow/spec.js";
 import { scrubSecrets } from "../src/redact.js";
@@ -159,6 +167,303 @@ describe("flow spec: verdict normalization", () => {
       findings: [],
     });
     expect(v.verdict).toBe("fail");
+  });
+
+  it("enforces strict pre-normalization review verdicts (never flips malformed revise to approve)", () => {
+    expect(() => validateStrictReviewVerdictRaw({ verdict: "revise" })).toThrow(/summary/i);
+    expect(() =>
+      validateStrictReviewVerdictRaw({ verdict: "revise", summary: "Needs work", findings: [] }),
+    ).toThrow(/empty "findings"/i);
+    expect(() =>
+      validateStrictReviewVerdictRaw({
+        verdict: "approve",
+        summary: "ok",
+        findings: [{ id: "F1", severity: "bogus", location: "a.ts", issue: "bad" }],
+      }),
+    ).toThrow(/severity/i);
+
+    // Valid minor-only revise still normalizes cleanly
+    const minorOnly = validateStrictReviewVerdictRaw({
+      verdict: "revise",
+      summary: "Minor polish only",
+      findings: [{ id: "F1", severity: "minor", location: "a.ts", issue: "Nit" }],
+    });
+    expect(minorOnly.verdict).toBe("approve");
+    expect(minorOnly.normalizedFrom).toBe("revise");
+  });
+
+  it("extracts AC1..ACn acceptance criteria and enforces complete criterion coverage in strict verify verdicts", () => {
+    const plan = [
+      "## Scope",
+      "Test",
+      "## Acceptance Criteria",
+      "- AC1: formatTag prefixes 'v-'",
+      "- AC2: formatTag rejects empty strings",
+      "## Verification Commands",
+      "```bash",
+      "node --test",
+      "```",
+    ].join("\n");
+    const criteria = extractAcceptanceCriteria(plan);
+    expect(criteria).toEqual([
+      { id: "AC1", text: "formatTag prefixes 'v-'" },
+      { id: "AC2", text: "formatTag rejects empty strings" },
+    ]);
+
+    // Missing AC2 throws before normalization
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        {
+          verdict: "pass",
+          summary: "Done",
+          criteria: [{ criterion: "AC1: formatTag prefixes 'v-'", status: "pass", evidence: "test passed" }],
+          findings: [],
+        },
+        criteria,
+      ),
+    ).toThrow(/AC2/);
+
+    // Complete coverage passes strict validation
+    const ok = validateStrictVerifyVerdictRaw(
+      {
+        verdict: "pass",
+        summary: "All good",
+        criteria: [
+          { criterion: "AC1: formatTag prefixes 'v-'", status: "pass", evidence: "ok" },
+          { criterion: "AC2: formatTag rejects empty strings", status: "pass", evidence: "ok" },
+        ],
+        findings: [],
+      },
+      criteria,
+    );
+    expect(ok.verdict).toBe("pass");
+    expect(ok.criteria).toHaveLength(2);
+
+    // Conflating AC1 and AC2 in one verdict entry is rejected
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        {
+          verdict: "pass",
+          summary: "All good",
+          criteria: [{ criterion: "AC1 and AC2 both work", status: "pass", evidence: "ok" }],
+          findings: [],
+        },
+        criteria,
+      ),
+    ).toThrow(/combines multiple acceptance criteria/i);
+
+    // One vague substring entry cannot satisfy two distinct criteria
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        {
+          verdict: "pass",
+          summary: "All good",
+          criteria: [
+            {
+              criterion: "formatTag prefixes 'v-' and formatTag rejects empty strings",
+              status: "pass",
+              evidence: "ok",
+            },
+          ],
+          findings: [],
+        },
+        criteria,
+      ),
+    ).toThrow(/missing a distinct criterion entry/i);
+
+    // Prose-only entries without exact AC1/AC2 IDs are rejected even when they copy criterion text verbatim
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        {
+          verdict: "pass",
+          summary: "All good",
+          criteria: [
+            { criterion: "formatTag prefixes 'v-'", status: "pass", evidence: "ok" },
+            { criterion: "formatTag rejects empty strings", status: "pass", evidence: "ok" },
+          ],
+          findings: [],
+        },
+        criteria,
+      ),
+    ).toThrow(/AC1.*AC2/);
+
+    // Duplicate overlapping prose entries without IDs cannot bypass AC1/AC2 coverage
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        {
+          verdict: "pass",
+          summary: "All good",
+          criteria: [
+            { criterion: "Add endpoint returning JSON status", status: "pass", evidence: "ok" },
+            { criterion: "endpoint returning JSON status", status: "pass", evidence: "ok" },
+          ],
+          findings: [],
+        },
+        [
+          { id: "AC1", text: "Add endpoint returning JSON status" },
+          { id: "AC2", text: "Add unit tests for endpoint returning JSON status" },
+        ],
+      ),
+    ).toThrow(/AC1.*AC2/);
+
+    // Duplicate AC1 entries are rejected even when total length is 2
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        {
+          verdict: "pass",
+          summary: "All good",
+          criteria: [
+            { criterion: "AC1: formatTag prefixes 'v-'", status: "pass", evidence: "ok" },
+            { criterion: "AC1: formatTag prefixes 'v-' (again)", status: "pass", evidence: "ok" },
+          ],
+          findings: [],
+        },
+        criteria,
+      ),
+    ).toThrow(/duplicates acceptance criterion ID AC1/i);
+
+    // Duplicate AC1 entries are STILL rejected even when AC2 is also present
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        {
+          verdict: "pass",
+          summary: "All good",
+          criteria: [
+            { criterion: "AC1: formatTag prefixes 'v-'", status: "pass", evidence: "ok" },
+            { criterion: "AC1: formatTag prefixes 'v-' duplicate", status: "pass", evidence: "ok" },
+            { criterion: "AC2: formatTag rejects empty strings", status: "pass", evidence: "ok" },
+          ],
+          findings: [],
+        },
+        criteria,
+      ),
+    ).toThrow(/duplicates acceptance criterion ID AC1/i);
+
+    // Duplicate AC1 entries are rejected even when expectedCriteria is empty
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        {
+          verdict: "pass",
+          summary: "All good",
+          criteria: [
+            { criterion: "AC1: first", status: "pass", evidence: "ok" },
+            { criterion: "AC1: second", status: "pass", evidence: "ok" },
+          ],
+          findings: [],
+        },
+        [],
+      ),
+    ).toThrow(/duplicates acceptance criterion ID AC1/i);
+
+    // Duplicate IDs passed directly in expectedCriteria are rejected
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        {
+          verdict: "pass",
+          summary: "All good",
+          criteria: [
+            { criterion: "AC1: first", status: "pass", evidence: "ok" },
+            { criterion: "second requirement", status: "pass", evidence: "ok" },
+          ],
+          findings: [],
+        },
+        [
+          { id: "AC1", text: "first" },
+          { id: "AC1", text: "second requirement" },
+        ],
+      ),
+    ).toThrow(/Expected acceptance criteria contain duplicate ID AC1/i);
+
+    // extractAcceptanceCriteria deduplicates colliding ACn IDs in plan.md into globally unique IDs
+    const dupPlan = [
+      "## Acceptance Criteria",
+      "- Unlabeled requirement",
+      "- AC1: First explicit AC1",
+      "- **AC1:** Second colliding AC1",
+    ].join("\n");
+    expect(extractAcceptanceCriteria(dupPlan)).toEqual([
+      { id: "AC2", text: "Unlabeled requirement" },
+      { id: "AC1", text: "First explicit AC1" },
+      { id: "AC3", text: "Second colliding AC1" },
+    ]);
+
+    // Plain AC1: / **AC2:** / table rows without bullet prefixes are parsed (never yield 0 criteria)
+    const plainAcPlan = [
+      "## Acceptance Criteria",
+      "The implementation must satisfy:",
+      "AC1: formatTag prefixes 'v-'",
+      "**AC2:** formatTag rejects empty strings",
+      "| AC3 | formatTag trims whitespace |",
+    ].join("\n");
+    const plainCriteria = extractAcceptanceCriteria(plainAcPlan);
+    expect(plainCriteria).toEqual([
+      { id: "AC1", text: "formatTag prefixes 'v-'" },
+      { id: "AC2", text: "formatTag rejects empty strings" },
+      { id: "AC3", text: "formatTag trims whitespace" },
+    ]);
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        {
+          verdict: "pass",
+          summary: "ok",
+          criteria: [{ criterion: "AC1: formatTag prefixes 'v-'", status: "pass", evidence: "ok" }],
+          findings: [],
+        },
+        plainCriteria,
+      ),
+    ).toThrow(/AC2.*AC3/);
+
+    // Distinguish missing Acceptance Criteria section vs present empty / prose-only section
+    expect(parseAcceptanceCriteriaSection("## Scope\nJust scope.\n")).toEqual({
+      sectionPresent: false,
+      items: [],
+    });
+    expect(
+      parseAcceptanceCriteriaSection("## Scope\nX\n## Acceptance Criteria\n\n## Verification Commands\n"),
+    ).toEqual({
+      sectionPresent: true,
+      items: [],
+    });
+    expect(
+      parseAcceptanceCriteriaSection(
+        "## Scope\nX\n## Acceptance Criteria\nThe helper must prefix values and reject blanks cleanly.\n## Verification Commands\n",
+      ),
+    ).toEqual({
+      sectionPresent: true,
+      items: [],
+    });
+
+    // Empty criteria array cannot produce a passing verdict even if plan has no parsed criteria
+    expect(() =>
+      validateStrictVerifyVerdictRaw(
+        { verdict: "pass", summary: "Looks fine", criteria: [], findings: [] },
+        [],
+      ),
+    ).toThrow(/empty "criteria" array/i);
+  });
+
+  it("validates read-only CLI backends and strict --ro-mcp / flow.readOnlyMcp allowlists", () => {
+    expect(supportsReadOnlyCliStage("codex")).toBe(true);
+    expect(supportsReadOnlyCliStage("claude")).toBe(true);
+    expect(supportsReadOnlyCliStage("agy")).toBe(true);
+    expect(supportsReadOnlyCliStage("api")).toBe(false);
+    expect(supportsReadOnlyCliStage("dsh")).toBe(false);
+    expect(supportsReadOnlyCliStage("opencode")).toBe(false);
+
+    expect(parseRoMcpFlag("atlassian:getJiraIssue,searchJiraIssuesUsingJql")).toEqual({
+      server: "atlassian",
+      tools: ["getJiraIssue", "searchJiraIssuesUsingJql"],
+    });
+    expect(mergeRoMcpFlags(["fixture:read_ticket", "fixture:read_ticket,list_items"])).toEqual({
+      fixture: ["read_ticket", "list_items"],
+    });
+
+    expect(() => parseRoMcpFlag("fixture:*")).toThrow(/wildcards/i);
+    expect(() => parseRoMcpFlag("fixture:")).toThrow(/invalid --ro-mcp/i);
+    expect(() => validateReadOnlyMcpAllowlist({ fixture: [] }, "flow.readOnlyMcp")).toThrow(/non-empty array/i);
+    expect(() => validateReadOnlyMcpAllowlist({ "bad server": ["read"] }, "flow.readOnlyMcp")).toThrow(
+      /server name/i,
+    );
   });
 });
 
