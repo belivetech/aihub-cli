@@ -174,7 +174,7 @@ tool_timeout_sec = 330
 ```
 
   - *Worktree & base-ref note:* Omit `--cwd` when launching `aihub codex` from inside the target worktree (`cd <repo>/.wt-<task> && aihub codex`) so `aihub mcp` pins that worktree automatically. Pass `--cwd <path>` only if you launch from a parent directory, and pass `--base-ref origin/main` (or `origin/develop`) when comparing against a specific branch rather than `HEAD`.
-  - Because `aihub codex` isolates `CODEX_HOME` from `~/.codex`, register any external MCP servers you want inside Codex sessions (such as Jira/Atlassian) using `CODEX_HOME=~/.aihub/codex/prod codex mcp add ...`.
+  - Because `aihub codex` isolates `CODEX_HOME` from `~/.codex`, register external MCP servers you want inside Codex sessions (such as Jira/Atlassian or Slack) using `CODEX_HOME=~/.aihub/codex/prod codex mcp add ...`, or copy existing `[mcp_servers.<name>]` blocks from `~/.codex/config.toml` into `~/.aihub/codex/prod/config.toml`. HTTP/OAuth connectors work out of the box once registered; any stdio connector that reads shell tokens (such as `SLACK_BOT_TOKEN`) must list those variable names in `env_vars = [...]` because Codex's stdio launcher strips non-allowlisted environment variables.
 
 - **Claude Code (`aihub claude`):** Add to `.mcp.json` or `~/.claude.json` (export `MCP_TOOL_TIMEOUT=330000` so long Astra/Gemini reviews do not time out):
 
