@@ -177,6 +177,7 @@ export async function runApiAgent<T = unknown>(
 
   let toolCallsCount = 0;
   let finalText = "";
+  const registeredToolNames = new Set(opts.toolset.definitions.map((d) => d.function.name));
 
   const callOnce = async (allowTools: boolean): Promise<{
     content: string;
@@ -247,6 +248,12 @@ export async function runApiAgent<T = unknown>(
     return { content, toolCalls };
   };
 
+  const elapsedLabel = () => {
+    const secs = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+    const mins = Math.floor(secs / 60);
+    return mins > 0 ? `${mins}m${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
+  };
+
   for (let turn = 1; turn <= maxTurns; turn++) {
     const isFinalTurn = turn === maxTurns;
     if (isFinalTurn && toolCallsCount > 0) {
@@ -256,6 +263,7 @@ export async function runApiAgent<T = unknown>(
           "Tool turn limit reached. Produce your final response now using the evidence already gathered (do not request more tools).",
       });
     }
+    opts.onProgress?.(`turn ${turn}/${maxTurns} (${elapsedLabel()})`);
     const { content, toolCalls } = await callOnce(!isFinalTurn);
     if (toolCalls.length === 0) {
       finalText = content;
@@ -279,7 +287,8 @@ export async function runApiAgent<T = unknown>(
       } catch {
         parsedArgs = {};
       }
-      opts.onProgress?.(`tool ${tc.function.name}`);
+      const safeToolName = registeredToolNames.has(tc.function.name) ? tc.function.name : "unknown_tool";
+      opts.onProgress?.(`turn ${turn}/${maxTurns} (${elapsedLabel()}) · ${safeToolName}`);
       const output = opts.toolset.execute(tc.function.name, parsedArgs);
       messages.push({
         role: "tool",
@@ -299,6 +308,7 @@ export async function runApiAgent<T = unknown>(
       parsedJson = parseAndValidate(finalText);
     } catch (firstErr) {
       // Single structured JSON repair pass
+      opts.onProgress?.(`repairing JSON (${elapsedLabel()})`);
       messages.push({ role: "assistant", content: finalText });
       messages.push({
         role: "user",

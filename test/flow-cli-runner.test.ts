@@ -261,6 +261,7 @@ describe("flow cli-runner: hardened read-only CLI launchers & startup-source gua
     try {
       expect(fs.statSync(prepared.configPath).mode & 0o777).toBe(0o600);
       expect(prepared.configToml).toContain('sandbox_mode = "read-only"');
+      expect(prepared.configToml).toContain('approval_policy = "never"');
       expect(prepared.configToml).toContain("hooks = false");
       expect(prepared.configToml).toContain("plugins = false");
       expect(prepared.configToml).toContain("apps = false");

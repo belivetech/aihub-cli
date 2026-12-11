@@ -664,6 +664,29 @@ function printPresets(writeOut: (s: string) => void): void {
   );
 }
 
+export function createManagedPrompt(
+  stdinStream: NodeJS.ReadableStream = process.stdin,
+  stdoutStream: NodeJS.WritableStream = process.stdout,
+): (prompt: string) => Promise<string> {
+  return async (prompt: string) => {
+    const rl = readline.createInterface({ input: stdinStream, output: stdoutStream });
+    try {
+      return await rl.question(prompt);
+    } finally {
+      rl.close();
+      const tty = stdinStream as Partial<NodeJS.ReadStream>;
+      if (tty.isTTY && typeof tty.setRawMode === "function") {
+        try {
+          tty.setRawMode(false);
+        } catch {
+          // Ignore terminals that reject raw-mode reset
+        }
+      }
+      stdinStream.pause();
+    }
+  };
+}
+
 function formatRunSummary(runDir: string, state: FlowState): string {
   const hasCliStages =
     state.roles.planner.backend !== "api" ||
@@ -789,15 +812,7 @@ export async function runFlowCommand(
   }
   const apiKey = resolvedCred.key;
 
-  let rl: readline.Interface | undefined;
-  const askUser =
-    opts.askUser ??
-    (async (prompt: string) => {
-      if (!rl) {
-        rl = readline.createInterface({ input: opts.stdin ?? process.stdin, output: process.stdout });
-      }
-      return rl.question(prompt);
-    });
+  const askUser = opts.askUser ?? createManagedPrompt(opts.stdin ?? process.stdin, process.stdout);
 
   try {
     let runDir: string;
@@ -1139,11 +1154,12 @@ export async function runFlowCommand(
       codexSystemConfigOpts: opts.codexSystemConfigOpts,
       askUser,
       log: (line) => opts.writeOut(`${line}\n`),
+      progress: (line) => opts.writeErr(`${line}\n`),
     });
 
     opts.writeOut(formatRunSummary(runDir, result.state));
     return result.exitCode;
   } finally {
-    rl?.close();
+    // Per-prompt readline interfaces are closed inside createManagedPrompt before any child CLI spawns.
   }
 }

@@ -46,6 +46,186 @@ import {
 } from "./store.js";
 
 const MIN_REPAIR_REMAINING_MS = 15_000;
+const CLI_HEARTBEAT_INTERVAL_MS = 20_000;
+
+const EVIDENCE_ONLY_SKIP_RE =
+  /\b(?:was\s+skipped|were\s+skipped|not\s+(?:run|executed|verified)|unexecuted|unrun|skipped\s*\(not\s+executed\))\b/i;
+
+const CODE_DEFECT_RE =
+  /\b(?:syntax\s+error|type\s+error|compilation\s+error|runtime\s+error|bug|defect|regression|broken|incorrect|wrong|invalid|bypass(?:es|ed)?|leak(?:s|ed|ing)?|crash(?:es|ed)?|race\s+condition|unsafe|mismatch|stale|skips\s+\w+|omits?\s+\w+|fails?\s+to|does\s+not|doesn't|do\s+not|cannot|can't|unable\s+to|instead\s+of|without\s+\w+|missing\s+(?:check|validation|guard|handling|implementation|error)|assertion\s+failed|exited\s+with\s+code|timed\s+out|needs?\s+(?:fix|fixing|change|update|validation|guard|handling)|fix\s+the\s+code|update\s+the\s+code|implement|refactor|enforce|has\s+an?\s+(?:bug|issue|defect|problem|flaw))\b/i;
+
+const GENERIC_VERIFY_LOCATION_RE = /^(?:verification(?:\s+commands)?|tests?|ac\d+(?:\s*[-–]\s*ac\d+)?)$/i;
+
+/**
+ * Extracts a concise single-line summary from verification command output (preferring
+ * test runner summary lines such as `Tests  42 passed` or `Test Files  3 passed`).
+ */
+export function summarizeVerificationOutput(output: string): string | null {
+  const lines = output
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (/^(Test Files|Tests|PASS|FAIL|✓|✔|Done in|Ran \d+ test)/i.test(line)) {
+      return line.length > 120 ? `${line.slice(0, 117)}...` : line;
+    }
+  }
+  const tail = lines[lines.length - 1]!;
+  return tail.length > 120 ? `${tail.slice(0, 117)}...` : tail;
+}
+
+/**
+ * Deterministically detects when a verifier verdict of `"fail"` is caused SOLELY by
+ * skipped/unrun required verification commands (zero executed command failures/timeouts,
+ * zero failed acceptance criteria, and zero blocker/major findings reporting a code defect).
+ *
+ * Returns `false` for mixed cases (skipped checks + a real reported code defect) so skipped
+ * checks can never mask an actual implementation defect.
+ */
+export function isEvidenceOnlyUnverifiedVerdict(params: {
+  verdict: VerifyVerdict;
+  failedCmdsCount: number;
+  skippedCmds: ReadonlyArray<{ command: string; reason?: string }>;
+}): boolean {
+  const { verdict, failedCmdsCount, skippedCmds } = params;
+  if (verdict.verdict !== "fail") return false;
+  if (failedCmdsCount > 0) return false;
+
+  const unexecutedRequired = skippedCmds.filter((s) => s.reason !== "overridden by --verify-cmd");
+  if (unexecutedRequired.length === 0) return false;
+
+  if (verdict.criteria.length === 0) return false;
+  const hasFailedCriterion = verdict.criteria.some((c) => c.status === "fail");
+  if (hasFailedCriterion) return false;
+  const hasUnverifiedCriterion = verdict.criteria.some((c) => c.status === "unverified");
+  if (!hasUnverifiedCriterion) return false;
+
+  const seriousFindings = verdict.findings.filter(
+    (f) => f.severity === "blocker" || f.severity === "major",
+  );
+  for (const f of seriousFindings) {
+    // 1. Location must be generic verification/tests/AC or a file explicitly named in a skipped command
+    const locBase = (f.location ?? "").trim().replace(/:\d+(?::\d+)?$/, "").trim();
+    const locAllowed =
+      locBase === "" ||
+      GENERIC_VERIFY_LOCATION_RE.test(locBase) ||
+      unexecutedRequired.some((s) => s.command.includes(locBase));
+    if (!locAllowed) return false;
+
+    // 2. Replace exact skipped commands with CMD before checking for defect / code-fix wording
+    //    (never blindly strip arbitrary backticks, which could hide a code path like `src/auth.ts`).
+    const replaceSkippedCmds = (s: string) => {
+      let out = s;
+      for (const sk of [...unexecutedRequired].sort((a, b) => b.command.length - a.command.length)) {
+        out = out.split(sk.command).join(" CMD ");
+      }
+      return out;
+    };
+    const normalizedIssue = replaceSkippedCmds(f.issue);
+    const normalizedSuggestion = replaceSkippedCmds(f.suggestion ?? "");
+    if (CODE_DEFECT_RE.test(`${normalizedIssue} ${normalizedSuggestion}`)) return false;
+
+    // 2b. If a suggestion is present, it must ONLY ask to run/execute the skipped command(s) and confirm they pass
+    //     (any code-fix request in suggestion keeps the verdict as fail).
+    const ALLOWED_SUGGESTION_WORDS = new Set([
+      "a", "all", "and", "check", "checks", "cmd", "command", "commands", "confirm", "ensure",
+      "execute", "for", "full", "it", "of", "pass", "passes", "passing", "plan", "planned",
+      "pr", "re", "rerun", "required", "run", "suite", "suites", "test", "tests", "that",
+      "the", "them", "they", "to", "verification", "verify",
+    ]);
+    if (normalizedSuggestion.trim() !== "") {
+      const suggestionWords = normalizedSuggestion.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+      if (suggestionWords.some((w) => !ALLOWED_SUGGESTION_WORDS.has(w) && !/^ac\d+$/.test(w))) {
+        return false;
+      }
+    }
+
+    // 3. Require explicit reference to an actually skipped required command AND explicit skipped-verification wording
+    const mentionsSkippedCmd = unexecutedRequired.some((s) => f.issue.includes(s.command));
+    const mentionsSkipWording = EVIDENCE_ONLY_SKIP_RE.test(f.issue);
+    if (!mentionsSkippedCmd || !mentionsSkipWording) return false;
+
+    // 4. Every semicolon/sentence clause in issue must be purely about skipped verification:
+    //    - Replace exact skipped commands with CMD.
+    //    - Before the skipped-status verb (`was/were skipped`, `not executed/run`, `unexecuted`),
+    //      only CMD placeholders and closed verification-subject words are allowed.
+    //    - After the skipped-status verb, only pure skipped-verification consequence structures are
+    //      allowed (empty / "during verification" / "by user" / "leaving <noun list> unverified|unexecuted"
+    //      with no finite verb or defect predicate / "so AC<n> remains unverified").
+    //      Parenthetical test descriptions (already checked against CODE_DEFECT_RE above) are stripped
+    //      before matching the consequence structure so real reports like verify-r1.md pass while
+    //      mixed blockers (", worker db cleanup is missing", ", build did not pass", ", cache invalidation is questionable") fail.
+    const ALLOWED_LEADING_WORDS = new Set([
+      "a", "all", "and", "build", "check", "checks", "ci", "cmd", "command", "commands",
+      "e2e", "for", "full", "integration", "lint", "of", "plan", "planned", "pr",
+      "regression", "required", "suite", "suites", "test", "tests", "the", "typecheck",
+      "unit", "verification",
+    ]);
+    const AFTER_SKIP_SIMPLE_RE =
+      /^\s*(?:(?:during\s+verification|by\s+(?:the\s+)?(?:user|operator))(?:\s*,?\s*(?:so|therefore)\s+(?:ac\d+|the\s+(?:criterion|criteria|suite|check|verification)|it)\s+(?:is|are|remains?|could\s+not\s+be|cannot\s+be|was\s+not|were\s+not)\s+(?:unverified|verified|confirmed|executed|run|proven))?)?\s*\.?$/i;
+    const AFTER_SKIP_LEAVING_RE =
+      /^\s*,?\s*(?:leaving|making)\s+(.+?)\s+(?:unverified|unexecuted|untested|unrun|unconfirmed|pending)\s*\.?$/i;
+    const AFTER_SKIP_SO_RE =
+      /^\s*,?\s*(?:so|therefore)\s+(?:ac\d+|the\s+(?:criterion|criteria|suite|check|verification)|it)\s+(?:is|are|remains?|could\s+not\s+be|cannot\s+be|was\s+not|were\s+not)\s+(?:unverified|verified|confirmed|executed|run|proven)\s*\.?$/i;
+    const FINITE_OR_DEFECT_PREDICATE_RE =
+      /\b(?:is|are|was|were|be|been|being|has|have|had|does|did|do|can|cannot|can't|could|should|would|will|must|may|might|fails?|failed|failing|failure|broken|missing|wrong|incorrect|invalid|questionable|stale|unsafe|dropped|drops|leaks?|crashes?|skips|omits?|risk|risks|gap|gaps|flaw|flaws|issue|issues|problem|problems|bug|bugs|defect|defects|vulnerability|exposure|overflow|injection|corruption|deadlock|staleness|drift|error|errors)\b/i;
+    const ALLOWED_LEAVING_NOUNS = new Set([
+      "a", "all", "an", "and", "build", "check", "checks", "ci", "cleanup", "cmd", "command",
+      "commands", "criteria", "criterion", "db", "dbs", "e2e", "for", "full", "integration",
+      "it", "lint", "of", "or", "plan", "planned", "pr", "regression", "required", "suite",
+      "suites", "test", "tests", "the", "typecheck", "unit", "verification", "worker",
+    ]);
+    const skippedCmdTokens = new Set<string>();
+    for (const s of unexecutedRequired) {
+      for (const tok of s.command.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+        skippedCmdTokens.add(tok);
+      }
+    }
+
+    const clauses = normalizedIssue
+      .split(/[;\n]+|(?<=\S)\.\s+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    for (const clause of clauses) {
+      const skipMatch = EVIDENCE_ONLY_SKIP_RE.exec(clause);
+      if (!skipMatch) return false;
+      const beforeSkip = clause.slice(0, skipMatch.index);
+      const leadingWords = beforeSkip.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+      if (leadingWords.some((w) => !ALLOWED_LEADING_WORDS.has(w) && !/^ac\d+$/.test(w))) return false;
+      const afterSkipRaw = clause.slice(skipMatch.index + skipMatch[0].length);
+      const afterSkip = afterSkipRaw
+        .replace(/\(([^()]*)\)/g, (full, inner: string) => {
+          const trimmed = inner.trim();
+          if (/^(?:not\s+(?:run|executed)|user\s+chose\s+skip)$/i.test(trimmed)) return " ";
+          if (
+            /^including\b/i.test(trimmed) &&
+            /\b(?:assertions?|tests?|test\s+cases?|checks?|coverage)\s*$/i.test(trimmed) &&
+            !FINITE_OR_DEFECT_PREDICATE_RE.test(trimmed)
+          ) {
+            return " ";
+          }
+          return full;
+        })
+        .replace(/\s+/g, " ")
+        .trim();
+      if (AFTER_SKIP_SIMPLE_RE.test(afterSkip) || AFTER_SKIP_SO_RE.test(afterSkip)) {
+        continue;
+      }
+      const leavingMatch = AFTER_SKIP_LEAVING_RE.exec(afterSkip);
+      if (leavingMatch && leavingMatch[1] && !FINITE_OR_DEFECT_PREDICATE_RE.test(leavingMatch[1])) {
+        const leavingWords = leavingMatch[1].toLowerCase().match(/[a-z0-9]+/g) ?? [];
+        if (leavingWords.every((w) => ALLOWED_LEAVING_NOUNS.has(w) || skippedCmdTokens.has(w) || /^ac\d+$/.test(w))) {
+          continue;
+        }
+      }
+      return false;
+    }
+  }
+  return true;
+}
 
 export function extractVerificationCommands(planMarkdown: string): string[] {
   const lines = planMarkdown.split(/\r?\n/);
@@ -259,6 +439,7 @@ export interface FlowEngineDeps {
   codexSystemConfigOpts?: InspectCodexSystemConfigOptions;
   askUser: (prompt: string) => Promise<string>;
   log: (line: string) => void;
+  progress?: (line: string) => void;
   // Optional overrides for unit testing
   runApi?: typeof runApiAgent;
   runCli?: typeof runCliStage;
@@ -298,6 +479,17 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
   const checkpoint = (patch: Partial<FlowState>) => {
     Object.assign(state, patch, { updatedAt: new Date().toISOString() });
     writeRunState(runDir, state);
+  };
+
+  const emitProgress = (prefix: string, detail: string) => {
+    const writer = deps.progress ?? deps.log;
+    writer(`  [${prefix}] ${detail}`);
+  };
+
+  const formatElapsed = (ms: number): string => {
+    const secs = Math.max(0, Math.round(ms / 1000));
+    const mins = Math.floor(secs / 60);
+    return mins > 0 ? `${mins}m${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
   };
 
   const recordCost = (cost: StageCostRecord) => {
@@ -402,6 +594,14 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
     checkpoint({ pendingReadOnlyBaseline: beforeFp, pendingReadOnlyMutations: undefined });
 
     const binPath = deps.resolveCliBinary(params.role.backend);
+    const stageStartMs = Date.now();
+    const heartbeat = setInterval(() => {
+      emitProgress(
+        `${params.stageLabel} · ${formatElapsed(Date.now() - stageStartMs)}`,
+        `running ${params.role.backend} (${params.role.model})...`,
+      );
+    }, CLI_HEARTBEAT_INTERVAL_MS);
+    heartbeat.unref?.();
     let cliRes: RunReadOnlyCliStageResult;
     try {
       cliRes = await runReadOnlyCliFn({
@@ -424,6 +624,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
         timeoutMs: params.timeoutMs,
       });
     } catch (err) {
+      clearInterval(heartbeat);
       // Check workspace even if launch threw before/during execution
       try {
         const afterErr = captureFpFn(state.repoRoot);
@@ -437,6 +638,8 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
         // Keep retained baseline if post-error snapshot fails
       }
       throw err;
+    } finally {
+      clearInterval(heartbeat);
     }
 
     writeRunArtifact(runDir, params.logArtifactName, cliRes.output + "\n", [deps.apiKey]);
@@ -623,6 +826,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
             toolset,
             maxTurns: 20,
             budget: { maxUsd: state.maxUsd, spentUsd: state.totalEstimatedUsd },
+            onProgress: (detail) => emitProgress(`1/4 plan · r${round}`, detail),
           });
           recordCost(res.cost);
           writeRunArtifact(runDir, `plan-r${round}.md`, res.text + "\n", [deps.apiKey]);
@@ -706,6 +910,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
             budget: { maxUsd: state.maxUsd, spentUsd: state.totalEstimatedUsd },
             expectJson: true,
             validateJson: validateStrictReviewVerdictRaw,
+            onProgress: (detail) => emitProgress(`2/4 review · r${round}`, detail),
           });
           recordCost(res.cost);
           verdict = res.parsedJson!;
@@ -940,14 +1145,26 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
         const cmdResults: VerificationCommandResult[] = [];
         const skippedCmds: Array<{ command: string; reason?: string }> = [];
 
+        const logVerifyResult = (r: VerificationCommandResult) => {
+          const summary = summarizeVerificationOutput(r.output);
+          const suffix = summary ? ` · ${summary}` : "";
+          deps.log(
+            `  ${!r.timedOut && r.exitCode === 0 ? "✓" : "✗"} exit=${r.exitCode}${r.timedOut ? " (TIMED OUT)" : ""} (${(r.elapsedMs / 1000).toFixed(1)}s)${suffix}`,
+          );
+        };
+
         // Universal --verify-cmd rule: when user-supplied --verify-cmd is present, execute ONLY those
         // (even in --auto without --run-verify) and skip planner-written ## Verification Commands.
         if (effectiveUserVerifyCmds.length > 0) {
           for (const pc of plannedCmds) {
             skippedCmds.push({ command: pc, reason: "overridden by --verify-cmd" });
           }
-          for (const cmd of effectiveUserVerifyCmds) {
-            deps.log(`[4/4 verify · r${round}] running (--verify-cmd): ${cmd}`);
+          const total = effectiveUserVerifyCmds.length;
+          deps.log(`[4/4 verify · r${round}] Verification commands (${total} via --verify-cmd):`);
+          effectiveUserVerifyCmds.forEach((cmd, idx) => deps.log(`  [${idx + 1}/${total}] ${cmd}`));
+          for (let i = 0; i < total; i++) {
+            const cmd = effectiveUserVerifyCmds[i]!;
+            deps.log(`[4/4 verify · r${round}] [${i + 1}/${total}] running (--verify-cmd): ${cmd}`);
             const r = await execVerifyFn(cmd, {
               cwd: state.repoRoot,
               timeoutMs: deps.verifyTimeoutMs,
@@ -955,16 +1172,15 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
               extraSecrets: [deps.apiKey],
             });
             cmdResults.push(r);
-            deps.log(
-              `  ${!r.timedOut && r.exitCode === 0 ? "✓" : "✗"} exit=${r.exitCode}${r.timedOut ? " (TIMED OUT)" : ""} (${(r.elapsedMs / 1000).toFixed(1)}s)`,
-            );
+            logVerifyResult(r);
           }
         } else if (plannedCmds.length > 0) {
+          const total = plannedCmds.length;
           if (deps.auto) {
             if (!deps.runVerify) {
               for (const cmd of plannedCmds) skippedCmds.push({ command: cmd });
               deps.log(
-                `[4/4 verify · r${round}] skipped ${plannedCmds.length} plan verification command(s) (pass --verify-cmd or --run-verify to execute in --auto mode).`,
+                `[4/4 verify · r${round}] skipped ${total} plan verification command(s) (pass --verify-cmd or --run-verify to execute in --auto mode).`,
               );
             } else if (isCliPlanner) {
               // Defense-in-depth alongside preflight: refuse unattended execution of CLI-planner-written commands
@@ -973,8 +1189,11 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
                   "CLI planners may ingest untrusted external text; pass explicit --verify-cmd \"<cmd>\" or run interactively.",
               );
             } else {
-              for (const cmd of plannedCmds) {
-                deps.log(`[4/4 verify · r${round}] running: ${cmd}`);
+              deps.log(`[4/4 verify · r${round}] Verification commands (${total} total):`);
+              plannedCmds.forEach((cmd, idx) => deps.log(`  [${idx + 1}/${total}] ${cmd}`));
+              for (let i = 0; i < total; i++) {
+                const cmd = plannedCmds[i]!;
+                deps.log(`[4/4 verify · r${round}] [${i + 1}/${total}] running: ${cmd}`);
                 const r = await execVerifyFn(cmd, {
                   cwd: state.repoRoot,
                   timeoutMs: deps.verifyTimeoutMs,
@@ -982,18 +1201,19 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
                   extraSecrets: [deps.apiKey],
                 });
                 cmdResults.push(r);
-                deps.log(
-                  `  ${!r.timedOut && r.exitCode === 0 ? "✓" : "✗"} exit=${r.exitCode}${r.timedOut ? " (TIMED OUT)" : ""} (${(r.elapsedMs / 1000).toFixed(1)}s)`,
-                );
+                logVerifyResult(r);
               }
             }
           } else {
             let runAll = false;
             let skipRemaining = false;
+            deps.log(`[4/4 verify · r${round}] Verification commands (${total} total):`);
+            plannedCmds.forEach((cmd, idx) => deps.log(`  [${idx + 1}/${total}] ${cmd}`));
             if (isCliPlanner) {
               deps.log("[CLI planner may include untrusted external data — review each command]");
             }
-            for (const cmd of plannedCmds) {
+            for (let i = 0; i < total; i++) {
+              const cmd = plannedCmds[i]!;
               if (skipRemaining) {
                 skippedCmds.push({ command: cmd });
                 continue;
@@ -1001,8 +1221,8 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
               let shouldRun = runAll;
               if (!runAll) {
                 const promptText = isCliPlanner
-                  ? `Run verification command (CLI planner — [a]ll disabled)?\n  $ ${cmd}\n[y]es / [N]o / [s]kip remaining > `
-                  : `Run verification command?\n  $ ${cmd}\n[y]es / [N]o / [a]ll / [s]kip remaining > `;
+                  ? `Run verification command [${i + 1}/${total}] (CLI planner — [a]ll disabled)?\n  $ ${cmd}\n[y]es / [N]o / [s]kip remaining > `
+                  : `Run verification command [${i + 1}/${total}]?\n  $ ${cmd}\n[y]es / [N]o / [a]ll / [s]kip remaining > `;
                 const ans = (await deps.askUser(promptText)).trim().toLowerCase();
                 if (!isCliPlanner && ans === "a") {
                   runAll = true;
@@ -1024,9 +1244,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
                 extraSecrets: [deps.apiKey],
               });
               cmdResults.push(r);
-              deps.log(
-                `  ${!r.timedOut && r.exitCode === 0 ? "✓" : "✗"} exit=${r.exitCode}${r.timedOut ? " (TIMED OUT)" : ""} (${(r.elapsedMs / 1000).toFixed(1)}s)`,
-              );
+              logVerifyResult(r);
             }
           }
         }
@@ -1081,6 +1299,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
             budget: { maxUsd: state.maxUsd, spentUsd: state.totalEstimatedUsd },
             expectJson: true,
             validateJson: validateVerify,
+            onProgress: (detail) => emitProgress(`4/4 verify · r${round}`, detail),
           });
           recordCost(res.cost);
           verdict = res.parsedJson!;
@@ -1142,8 +1361,11 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
           }
         }
 
-        // Never write "pass" or log PASS when any criterion remains unverified (or when criteria is empty)
+        // Never write "pass" or log PASS when any criterion remains unverified (or when criteria is empty).
+        // Also deterministically pause as "unverified" (rather than re-entering implement) when the
+        // verifier returned "fail" solely due to skipped/unrun required verification commands.
         const unverifiedCriteria = verdict.criteria.filter((c) => c.status === "unverified");
+        let evidenceOnlyPause = false;
         if (verdict.verdict === "pass" && (unverifiedCriteria.length > 0 || verdict.criteria.length === 0)) {
           verdict.verdict = "unverified";
           if (!verdict.summary.toLowerCase().includes("unverified")) {
@@ -1151,6 +1373,18 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
               unverifiedCriteria.length > 0
                 ? `Paused: ${unverifiedCriteria.length} acceptance criterion/criteria remain unverified (${verdict.summary}).`
                 : `Paused: no acceptance criteria were verified (${verdict.summary}).`;
+          }
+        } else if (
+          isEvidenceOnlyUnverifiedVerdict({
+            verdict,
+            failedCmdsCount: failedCmds.length,
+            skippedCmds,
+          })
+        ) {
+          verdict.verdict = "unverified";
+          evidenceOnlyPause = true;
+          if (!verdict.summary.toLowerCase().includes("unverified")) {
+            verdict.summary = `Paused: required verification command(s) were skipped (${verdict.summary}).`;
           }
         }
 
@@ -1182,7 +1416,10 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
               `[4/4 verify · r${round}] Paused: no acceptance criteria were verified (cannot mark PASS).`,
             );
           }
-          checkpoint({ status: "paused", pauseReason: "verify_criteria_unverified" });
+          checkpoint({
+            status: "paused",
+            pauseReason: evidenceOnlyPause ? "verify_unverified" : "verify_criteria_unverified",
+          });
           deps.log(
             `Inspect ${path.join(runDir, `verify-r${round}.md`)} or re-run with verification enabled: aihub flow resume ${state.runId}`,
           );
