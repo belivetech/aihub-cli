@@ -126,15 +126,31 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
     if (!mentionsSkippedCmd || !mentionsSkipWording) return false;
 
     // 4. Every semicolon/sentence clause in issue must be purely about skipped verification:
-    //    - Replace exact skipped commands with <CMD>.
+    //    - Replace exact skipped commands with CMD.
     //    - Before the skipped-status verb (`was/were skipped`, `not executed/run`, `unexecuted`),
-    //      only <CMD> placeholders and closed verification-subject filler words are allowed
-    //      (rejects mixed single-clause blockers like "Cache invalidation is questionable and `pnpm test:pr` was skipped").
-    //    - Any trailing conjunction clause (`and ...`, `but ...`, `while ...`) after the skipped-status
-    //      verb must itself mention <CMD> or skipped-verification status (rejects "`pnpm test:pr` was skipped and cache invalidation is questionable").
+    //      only CMD placeholders and closed verification-subject words are allowed.
+    //    - After the skipped-status verb, only closed verification-evidence words (plus CMD / AC<n>)
+    //      are allowed — so neither conjunctions nor commas can smuggle a code defect into the finding.
     const ALLOWED_LEADING_WORDS = new Set([
-      "a", "all", "and", "check", "checks", "cmd", "command", "commands", "for", "of",
-      "plan", "planned", "required", "suite", "suites", "test", "tests", "the", "verification",
+      "a", "all", "and", "build", "check", "checks", "ci", "cmd", "command", "commands",
+      "e2e", "for", "full", "integration", "lint", "of", "plan", "planned", "pr",
+      "regression", "required", "suite", "suites", "test", "tests", "the", "typecheck",
+      "unit", "verification",
+    ]);
+    const ALLOWED_AFTER_SKIP_WORDS = new Set([
+      "a", "all", "an", "and", "are", "as", "at", "be", "because", "been", "being", "build",
+      "by", "can", "cannot", "cant", "check", "checks", "chose", "chosen", "ci", "cleanup",
+      "cmd", "command", "commands", "complete", "completed", "confirm", "confirmed", "could",
+      "couldnt", "criteria", "criterion", "db", "dbs", "did", "didnt", "drop", "dropped",
+      "due", "during", "e2e", "ensure", "evidence", "executed", "execution", "for", "from",
+      "full", "have", "in", "integration", "is", "it", "leaving", "left", "lint", "missing",
+      "no", "not", "of", "on", "operator", "or", "output", "pass", "passed", "pending",
+      "plan", "planned", "pr", "prove", "proven", "regression", "remain", "remaining",
+      "remains", "required", "result", "results", "run", "running", "session", "skip",
+      "skipped", "so", "status", "step", "still", "suite", "suites", "test", "tests", "that",
+      "the", "therefore", "this", "to", "typecheck", "unable", "unconfirmed", "unexecuted",
+      "unit", "unrun", "untested", "unverified", "user", "verification", "verified", "verify",
+      "was", "were", "without", "worker",
     ]);
     let normalizedIssue = f.issue;
     for (const s of [...unexecutedRequired].sort((a, b) => b.command.length - a.command.length)) {
@@ -149,22 +165,10 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
       if (!skipMatch) return false;
       const beforeSkip = clause.slice(0, skipMatch.index);
       const leadingWords = beforeSkip.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-      if (leadingWords.some((w) => !ALLOWED_LEADING_WORDS.has(w))) return false;
+      if (leadingWords.some((w) => !ALLOWED_LEADING_WORDS.has(w) && !/^ac\d+$/.test(w))) return false;
       const afterSkip = clause.slice(skipMatch.index + skipMatch[0].length);
-      const trailingParts = afterSkip
-        .split(/,?\s+\b(?:but|while|however|although|also)\b\s+|,\s+\band\b\s+(?!(?:confirm|verify|ensure|CMD)\b)/i)
-        .map((p) => p.trim())
-        .filter(Boolean);
-      for (let idx = 1; idx < trailingParts.length; idx++) {
-        const part = trailingParts[idx]!;
-        if (!/\bCMD\b/.test(part) && !EVIDENCE_ONLY_SKIP_RE.test(part)) return false;
-      }
-      // Also reject bare `and <unrelated clause>` immediately after the skip verb (e.g. "`CMD` was skipped and cache invalidation is questionable")
-      const bareAndMatch = /^\s*(?:,?\s*\band\b\s+)(.+)$/i.exec(afterSkip);
-      if (bareAndMatch && bareAndMatch[1]) {
-        const tail = bareAndMatch[1];
-        if (!/\bCMD\b/.test(tail) && !EVIDENCE_ONLY_SKIP_RE.test(tail)) return false;
-      }
+      const trailingWords = afterSkip.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+      if (trailingWords.some((w) => !ALLOWED_AFTER_SKIP_WORDS.has(w) && !/^ac\d+$/.test(w))) return false;
     }
   }
   return true;
