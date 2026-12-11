@@ -19,9 +19,17 @@ import {
   type PinnedWorkspace,
 } from "./snapshot.js";
 
+export interface McpToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
 export interface McpToolDefinition {
   name: string;
   description: string;
+  annotations: McpToolAnnotations;
   inputSchema: Record<string, unknown>;
 }
 
@@ -49,6 +57,12 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: "aihub_diff_snapshot",
     description:
       "Non-billable local snapshot of the pinned worktree against its startup comparison base. Returns diff_sha256 and changed file lists so test runs can be tied to the exact reviewed code.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {},
@@ -59,6 +73,12 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: "aihub_review_plan",
     description:
       "Review an implementation plan using a specified BeLive AI Hub model with read-only access to the pinned worktree. Caller-supplied text is redacted before outbound inference.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -83,6 +103,12 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: "aihub_verify_diff",
     description:
       "Verify the pinned worktree's changes against plan_md and fresh command_results using a specified BeLive AI Hub model (strictly read-only). Returns pass, fail, or unverified.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: "object",
       properties: {
