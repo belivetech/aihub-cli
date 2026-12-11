@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
+import { parseMcpArgs } from "../src/commands/mcp.js";
 import { filterGitDiffSectionsFailClosed } from "../src/flow/store.js";
 import { AihubMcpServer } from "../src/mcp/server.js";
 import {
@@ -600,5 +601,17 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
 
     stdin.end();
     await runPromise;
+  });
+
+  it("parseMcpArgs defaults --max-usd to 3.00 and honors explicit overrides", () => {
+    const defaults = parseMcpArgs([]);
+    expect(defaults.maxUsd).toBe(3.0);
+    expect(defaults.maxTurns).toBe(12);
+    expect(defaults.timeoutS).toBe(300);
+    expect(defaults.maxConcurrent).toBe(1);
+
+    const custom = parseMcpArgs(["--max-usd", "1.50", "--base-ref", "origin/develop"]);
+    expect(custom.maxUsd).toBe(1.5);
+    expect(custom.baseRef).toBe("origin/develop");
   });
 });

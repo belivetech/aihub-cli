@@ -173,6 +173,8 @@ describe("aihub doctor", () => {
     expect(report).not.toContain("parent-shell-override.example");
     expect(report).toContain("ANTHROPIC_BASE_URL");
     expect(report).toContain("env:BELIVE_TOKENHUB_API_KEY");
+    expect(report).toContain("[INFO] codex home:");
+    expect(report).toContain("codex mcp add");
     expect(report).toContain("2026-12-31");
     expect(report).toContain("openai/gpt-6.3-sol");
     expect(report).toContain("anthropic/claude-fable-5-2");

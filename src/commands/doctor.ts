@@ -255,6 +255,11 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<number> {
     write(`[OK] claude settings: no conflicting overrides detected (note: MDM/server policy is not locally inspectable)\n`);
   }
 
+  const codexHome = path.join(opts.aihubHome, "codex", opts.target.codexSlot);
+  write(
+    `[INFO] codex home: ${codexHome} (isolated from ~/.codex; register MCP servers like Jira or belive_aihub via CODEX_HOME=${codexHome} codex mcp add <name> -- ...)\n`,
+  );
+
   // 4. Unauthenticated discovery + retirement checks
   try {
     const v1 = await fetchJsonWithTimeout(`${opts.target.apiOrigin}/api/v1/models`, { method: "GET" });
