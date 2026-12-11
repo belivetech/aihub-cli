@@ -10,6 +10,7 @@ import { buildDshInvocation } from "./adapters/dsh.js";
 import { buildOpenCodeInvocation } from "./adapters/opencode.js";
 import { resolveBinaryOnPath, runDoctor } from "./commands/doctor.js";
 import { runFlowCommand } from "./commands/flow.js";
+import { runMcpCommand } from "./commands/mcp.js";
 import { runModels } from "./commands/models.js";
 import { runSetup } from "./commands/setup.js";
 import { runUpdate } from "./commands/update.js";
@@ -53,6 +54,7 @@ Usage:
   aihub models   [<search>] [--base-url <origin>] [--json]
   aihub config   [show | init [--force] | set <harness>.model <id> | set <harness>.effort <level> | unset <key>]
   aihub flow     ["<task>" | models | resume [--last|<id>] | presets] [--preset balanced|thorough] [--pick] [--auto] [--run-verify] [--max-usd <n>]
+  aihub mcp      [--cwd <dir>] [--base-ref <ref>] [--max-usd <n>] [--max-turns <n>] [--timeout-s <n>] [--max-concurrent <n>] [--base-url <origin>]
   aihub update   [--check]
   aihub claude   [--base-url <origin>] [--model <id>] [--effort low|medium|high|max] [<claude args...>]
   aihub codex    [--base-url <origin>] [--model <id>] [--effort low|medium|high|xhigh] [<codex args...>]
@@ -97,6 +99,7 @@ interface ParsedCommandLine {
     | "models"
     | "config"
     | "flow"
+    | "mcp"
     | "update"
     | "claude"
     | "codex"
@@ -166,6 +169,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         arg === "models" ||
         arg === "config" ||
         arg === "flow" ||
+        arg === "mcp" ||
         arg === "update" ||
         arg === "claude" ||
         arg === "codex" ||
@@ -260,7 +264,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
       break;
     }
 
-    if (command === "flow") {
+    if (command === "flow" || command === "mcp") {
       forwardedArgs.push(...argv.slice(i));
       break;
     }
@@ -421,6 +425,19 @@ export async function runCli(argv: readonly string[], deps: RunCliDeps = {}): Pr
         stdin: deps.stdin,
         writeOut: writeStdout,
         writeErr: writeStderr,
+      });
+    }
+
+    if (parsed.command === "mcp") {
+      return await runMcpCommand(parsed.forwardedArgs, {
+        aihubHome,
+        env,
+        cwd,
+        homeDir,
+        cliVersion: CLI_VERSION,
+        targetOverride: parsed.baseUrl || parsed.env ? target : undefined,
+        writeStdout,
+        writeStderr,
       });
     }
 

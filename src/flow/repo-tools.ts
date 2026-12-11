@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isSensitiveRepoPath, scrubFlowOutput, withheldPathNotice } from "./spec.js";
-import { filterGitDiffByDenylist } from "./store.js";
+import { buildFilteredTrackedDiffAsync, buildFilteredTrackedDiffSync } from "./store.js";
 
 export interface OpenAiToolDefinition {
   type: "function";
@@ -16,6 +16,114 @@ export interface OpenAiToolDefinition {
 export interface RepoToolset {
   definitions: readonly OpenAiToolDefinition[];
   execute(name: string, args: Record<string, unknown>): string;
+  executeAsync?(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
+}
+
+export type AsyncGitResult =
+  | { ok: true; stdout: string }
+  | { ok: false; error: string; aborted?: boolean };
+
+/**
+ * Runs a git subprocess asynchronously in its own process group so `signal` aborts
+ * immediately kill the entire group without blocking the event loop.
+ */
+export function runGitAsync(
+  cwd: string,
+  args: readonly string[],
+  options: {
+    signal?: AbortSignal;
+    maxBuffer?: number;
+    extraSecrets?: readonly string[];
+  } = {},
+): Promise<AsyncGitResult> {
+  const { signal, maxBuffer = 8 * 1024 * 1024, extraSecrets = [] } = options;
+  if (signal?.aborted) {
+    return Promise.resolve({ ok: false, error: "git command aborted", aborted: true });
+  }
+  return new Promise<AsyncGitResult>((resolve) => {
+    let settled = false;
+    let totalBytes = 0;
+    let overflowed = false;
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+
+    const child = spawn("git", [...args], {
+      cwd,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const killGroup = () => {
+      if (child.pid === undefined) return;
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // already exited
+        }
+      }
+      const hardKill = setTimeout(() => {
+        if (child.pid === undefined) return;
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          // already exited
+        }
+      }, 250);
+      hardKill.unref();
+    };
+
+    const finish = (res: AsyncGitResult) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      resolve(res);
+    };
+
+    const onAbort = () => {
+      killGroup();
+      finish({ ok: false, error: "git command aborted", aborted: true });
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBuffer) {
+        overflowed = true;
+        killGroup();
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (stderrChunks.length < 16) stderrChunks.push(chunk);
+    });
+
+    child.on("error", (err) => {
+      finish({
+        ok: false,
+        error: `git command failed: ${scrubFlowOutput(err.message, extraSecrets)}`,
+      });
+    });
+
+    child.on("close", (code) => {
+      if (overflowed) {
+        finish({ ok: false, error: "git command exceeded maxBuffer limit" });
+        return;
+      }
+      if (code === 0) {
+        finish({ ok: true, stdout: Buffer.concat(stdoutChunks).toString("utf8") });
+        return;
+      }
+      const errText = Buffer.concat(stderrChunks).toString("utf8").trim() || `exit code ${code ?? "unknown"}`;
+      finish({
+        ok: false,
+        error: `git command failed: ${scrubFlowOutput(errText, extraSecrets)}`,
+      });
+    });
+  });
 }
 
 const SKIPPED_DIRS = new Set([".git", "node_modules", "dist", ".next", "build", "coverage", ".turbo"]);
@@ -402,14 +510,14 @@ export function createRepoToolset(
             }
             safePath = rawPath;
           }
-          const gitArgs = ["diff", "--no-ext-diff", "--no-textconv"];
-          if (ref) gitArgs.push(ref);
-          gitArgs.push("--");
-          if (safePath) gitArgs.push(safePath);
-          const res = runGit(gitArgs);
-          if (!res.ok) return res.error;
-          const filtered = filterGitDiffByDenylist(res.stdout, extraSecrets);
-          return filtered || "(no diff)";
+          const filtered = buildFilteredTrackedDiffSync({
+            runGit,
+            diffRefArgs: ref ? [ref] : [],
+            pathFilter: safePath,
+            extraSecrets,
+          });
+          if (!filtered.ok) return filtered.error;
+          return filtered.result.diff || "(no diff)";
         }
 
         case "git_log": {
@@ -435,6 +543,87 @@ export function createRepoToolset(
         default:
           return `Error: unknown tool "${name}".`;
       }
+    },
+    async executeAsync(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+      if (signal?.aborted) {
+        throw new Error("Request cancelled.");
+      }
+      const runGitWithSignal = (gitArgs: readonly string[]) =>
+        runGitAsync(realRepoRoot, gitArgs, { signal, maxBuffer: 4 * 1024 * 1024, extraSecrets });
+
+      if (name === "git_status") {
+        const res = await runGitWithSignal(["status", "--porcelain", "-uall"]);
+        if (!res.ok) {
+          if (res.aborted) throw new Error("Request cancelled.");
+          return res.error;
+        }
+        if (!res.stdout.trim()) return "(working tree clean)";
+        const lines = res.stdout
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => {
+            const rel = line.slice(3).trim();
+            return isSensitiveRepoPath(rel) ? `${line} [WITHHELD]` : line;
+          });
+        return scrubFlowOutput(lines.join("\n"), extraSecrets);
+      }
+
+      if (name === "git_diff") {
+        const ref = typeof args.ref === "string" ? args.ref.trim() : "";
+        const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+        if (ref) {
+          const refErr = rejectUnsafeArg("ref", ref);
+          if (refErr) return refErr;
+        }
+        let safePath: string | undefined;
+        if (rawPath) {
+          const pathErr = rejectUnsafeArg("path", rawPath);
+          if (pathErr) return pathErr;
+          if (isSensitiveRepoPath(rawPath)) return withheldPathNotice(rawPath);
+          if (path.isAbsolute(rawPath) || rawPath.split(/[\\/]/).includes("..")) {
+            return `Refused path "${rawPath}": must be a clean relative path inside the repository.`;
+          }
+          safePath = rawPath;
+        }
+        const filtered = await buildFilteredTrackedDiffAsync({
+          runGit: runGitWithSignal,
+          diffRefArgs: ref ? [ref] : [],
+          pathFilter: safePath,
+          extraSecrets,
+        });
+        if (!filtered.ok) {
+          if (filtered.aborted) throw new Error("Request cancelled.");
+          return filtered.error;
+        }
+        return filtered.result.diff || "(no diff)";
+      }
+
+      if (name === "git_log") {
+        const limit = Math.max(
+          1,
+          Math.min(30, typeof args.limit === "number" ? Math.floor(args.limit) : 10),
+        );
+        const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+        const gitArgs = ["log", "--no-patch", "--oneline", "-n", String(limit), "--"];
+        if (rawPath) {
+          const pathErr = rejectUnsafeArg("path", rawPath);
+          if (pathErr) return pathErr;
+          if (path.isAbsolute(rawPath) || rawPath.split(/[\\/]/).includes("..")) {
+            return `Refused path "${rawPath}": must be a clean relative path inside the repository.`;
+          }
+          gitArgs.push(rawPath);
+        }
+        const res = await runGitWithSignal(gitArgs);
+        if (!res.ok) {
+          if (res.aborted) throw new Error("Request cancelled.");
+          return res.error;
+        }
+        return scrubFlowOutput(res.stdout.trim() || "(no commits)", extraSecrets);
+      }
+
+      // list_files / read_file / search_text: check cancellation before delegating
+      if (signal?.aborted) throw new Error("Request cancelled.");
+      return this.execute(name, args);
     },
   };
 }

@@ -28,11 +28,15 @@ export class BudgetExceededError extends Error {
 export async function fetchCatalogueModels(
   apiOrigin: string,
   timeoutMs = 15_000,
+  signal?: AbortSignal,
 ): Promise<Map<string, CatalogueModelInfo>> {
   const url = `${apiOrigin}/api/v1/models`;
+  const combinedSignal = signal
+    ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs);
   const res = await fetch(url, {
     method: "GET",
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: combinedSignal,
   });
   if (!res.ok) {
     throw new Error(`GET ${url} failed with HTTP ${res.status}.`);
@@ -118,6 +122,8 @@ export interface RunApiAgentOptions<T = unknown> {
   toolset: RepoToolset;
   maxTurns?: number;
   timeoutMs?: number;
+  deadlineMs?: number;
+  signal?: AbortSignal;
   budget?: { maxUsd: number; spentUsd: number };
   expectJson?: boolean;
   validateJson?: (parsed: unknown) => T;
@@ -128,6 +134,8 @@ export interface RunApiAgentResult<T = unknown> {
   text: string;
   parsedJson?: T;
   toolCallsCount: number;
+  turnsUsed?: number;
+  pricingKnown?: boolean;
   cost: StageCostRecord;
 }
 
@@ -176,14 +184,32 @@ export async function runApiAgent<T = unknown>(
   ];
 
   let toolCallsCount = 0;
+  let turnsUsed = 0;
   let finalText = "";
   const registeredToolNames = new Set(opts.toolset.definitions.map((d) => d.function.name));
+
+  const buildTurnSignal = (): AbortSignal => {
+    if (opts.signal?.aborted) {
+      throw new Error("Request cancelled.");
+    }
+    const remainingMs = opts.deadlineMs !== undefined ? opts.deadlineMs - Date.now() : timeoutMs;
+    if (remainingMs <= 0) {
+      throw new Error(`Request deadline exceeded (${Math.round(timeoutMs / 1000)}s).`);
+    }
+    const timeoutSignal = AbortSignal.timeout(Math.min(timeoutMs, remainingMs));
+    return opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
+  };
 
   const callOnce = async (allowTools: boolean): Promise<{
     content: string;
     toolCalls: NonNullable<ChatMessage["tool_calls"]>;
   }> => {
     checkBudget();
+    if (turnsUsed >= maxTurns) {
+      throw new Error(`API turn limit (${maxTurns}) reached.`);
+    }
+    const turnSignal = buildTurnSignal();
+    turnsUsed++;
     const payload: Record<string, unknown> = {
       model: opts.model,
       messages,
@@ -204,7 +230,7 @@ export async function runApiAgent<T = unknown>(
         authorization: `Bearer ${opts.apiKey}`,
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: turnSignal,
     });
 
     const genId = res.headers.get("x-generation-id");
@@ -254,7 +280,8 @@ export async function runApiAgent<T = unknown>(
     return mins > 0 ? `${mins}m${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
   };
 
-  for (let turn = 1; turn <= maxTurns; turn++) {
+  while (turnsUsed < maxTurns) {
+    const turn = turnsUsed + 1;
     const isFinalTurn = turn === maxTurns;
     if (isFinalTurn && toolCallsCount > 0) {
       messages.push({
@@ -277,6 +304,7 @@ export async function runApiAgent<T = unknown>(
     });
 
     for (const tc of toolCalls) {
+      const toolSignal = buildTurnSignal();
       toolCallsCount++;
       let parsedArgs: Record<string, unknown> = {};
       try {
@@ -289,7 +317,9 @@ export async function runApiAgent<T = unknown>(
       }
       const safeToolName = registeredToolNames.has(tc.function.name) ? tc.function.name : "unknown_tool";
       opts.onProgress?.(`turn ${turn}/${maxTurns} (${elapsedLabel()}) · ${safeToolName}`);
-      const output = opts.toolset.execute(tc.function.name, parsedArgs);
+      const output = opts.toolset.executeAsync
+        ? await opts.toolset.executeAsync(tc.function.name, parsedArgs, toolSignal)
+        : opts.toolset.execute(tc.function.name, parsedArgs);
       messages.push({
         role: "tool",
         tool_call_id: tc.id,
@@ -307,7 +337,12 @@ export async function runApiAgent<T = unknown>(
     try {
       parsedJson = parseAndValidate(finalText);
     } catch (firstErr) {
-      // Single structured JSON repair pass
+      // Repair counts against the shared maxTurns budget
+      if (turnsUsed >= maxTurns) {
+        throw new Error(
+          `Model output failed JSON validation (${firstErr instanceof Error ? firstErr.message : String(firstErr)}) and no turns remain within maxTurns (${maxTurns}) for repair.`,
+        );
+      }
       opts.onProgress?.(`repairing JSON (${elapsedLabel()})`);
       messages.push({ role: "assistant", content: finalText });
       messages.push({
@@ -327,6 +362,8 @@ export async function runApiAgent<T = unknown>(
     text: scrubFlowOutput(finalText, [opts.apiKey]),
     parsedJson,
     toolCallsCount,
+    turnsUsed,
+    pricingKnown: Boolean(opts.pricing),
     cost,
   };
 }
