@@ -115,10 +115,33 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
       unexecutedRequired.some((s) => s.command.includes(locBase));
     if (!locAllowed) return false;
 
-    // 2. Strip backticked skipped commands before checking for defect / code-fix wording
-    const stripBackticks = (s: string) => s.replace(/`[^`]+`/g, " ");
-    const combinedStripped = `${stripBackticks(f.issue)} ${stripBackticks(f.suggestion ?? "")}`;
-    if (CODE_DEFECT_RE.test(combinedStripped)) return false;
+    // 2. Replace exact skipped commands with CMD before checking for defect / code-fix wording
+    //    (never blindly strip arbitrary backticks, which could hide a code path like `src/auth.ts`).
+    const replaceSkippedCmds = (s: string) => {
+      let out = s;
+      for (const sk of [...unexecutedRequired].sort((a, b) => b.command.length - a.command.length)) {
+        out = out.split(sk.command).join(" CMD ");
+      }
+      return out;
+    };
+    const normalizedIssue = replaceSkippedCmds(f.issue);
+    const normalizedSuggestion = replaceSkippedCmds(f.suggestion ?? "");
+    if (CODE_DEFECT_RE.test(`${normalizedIssue} ${normalizedSuggestion}`)) return false;
+
+    // 2b. If a suggestion is present, it must ONLY ask to run/execute the skipped command(s) and confirm they pass
+    //     (any code-fix request in suggestion keeps the verdict as fail).
+    const ALLOWED_SUGGESTION_WORDS = new Set([
+      "a", "all", "and", "check", "checks", "cmd", "command", "commands", "confirm", "ensure",
+      "execute", "for", "full", "it", "of", "pass", "passes", "passing", "plan", "planned",
+      "pr", "re", "rerun", "required", "run", "suite", "suites", "test", "tests", "that",
+      "the", "them", "they", "to", "verification", "verify",
+    ]);
+    if (normalizedSuggestion.trim() !== "") {
+      const suggestionWords = normalizedSuggestion.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+      if (suggestionWords.some((w) => !ALLOWED_SUGGESTION_WORDS.has(w) && !/^ac\d+$/.test(w))) {
+        return false;
+      }
+    }
 
     // 3. Require explicit reference to an actually skipped required command AND explicit skipped-verification wording
     const mentionsSkippedCmd = unexecutedRequired.some((s) => f.issue.includes(s.command));
@@ -162,10 +185,6 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
       }
     }
 
-    let normalizedIssue = f.issue;
-    for (const s of [...unexecutedRequired].sort((a, b) => b.command.length - a.command.length)) {
-      normalizedIssue = normalizedIssue.split(s.command).join(" CMD ");
-    }
     const clauses = normalizedIssue
       .split(/[;\n]+|(?<=\S)\.\s+/)
       .map((c) => c.trim())

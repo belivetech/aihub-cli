@@ -1395,6 +1395,30 @@ describe("flow engine", () => {
         skippedCmds: [{ command: "pnpm test:pr" }],
       }),
     ).toBe(false);
+    // A finding whose suggestion requests a code fix MUST NOT become unverified
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "Code fix requested in suggestion",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC2", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "Verification Commands",
+              issue: "`pnpm test:pr` was skipped.",
+              suggestion: "Tighten cache invalidation in `src/cache.ts` and run `pnpm test:pr`.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr" }],
+      }),
+    ).toBe(false);
     // Verbatim real five-ticket verification report finding MUST pause as verify_unverified
     expect(
       isEvidenceOnlyUnverifiedVerdict({
