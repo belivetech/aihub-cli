@@ -500,45 +500,327 @@ export function captureGitBaseline(repoRoot: string): GitBaseline {
   };
 }
 
-export function filterGitDiffByDenylist(rawDiff: string, extraSecrets: readonly string[] = []): string {
-  if (!rawDiff.trim()) return "";
-  const lines = rawDiff.split("\n");
-  const sections: string[][] = [];
-  let current: string[] | null = null;
+export interface GitDiffNameStatusEntry {
+  status: string;
+  paths: string[];
+}
 
-  for (const line of lines) {
-    if (line.startsWith("diff --git ")) {
-      if (current) sections.push(current);
-      current = [line];
-    } else if (current) {
-      current.push(line);
+export function parseGitDiffNameStatusZ(rawZ: string): GitDiffNameStatusEntry[] {
+  if (!rawZ) return [];
+  const tokens = rawZ.split("\0");
+  // Drop trailing empty token after final NUL
+  if (tokens.length > 0 && tokens[tokens.length - 1] === "") {
+    tokens.pop();
+  }
+  const entries: GitDiffNameStatusEntry[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const status = tokens[i++] ?? "";
+    if (!status) continue;
+    if (status.startsWith("R") || status.startsWith("C")) {
+      const oldPath = tokens[i++];
+      const newPath = tokens[i++];
+      if (oldPath !== undefined && newPath !== undefined) {
+        entries.push({ status, paths: [oldPath, newPath] });
+      }
     } else {
-      current = [line];
+      const p = tokens[i++];
+      if (p !== undefined) {
+        entries.push({ status, paths: [p] });
+      }
     }
   }
-  if (current) sections.push(current);
+  return entries;
+}
 
-  const out: string[] = [];
-  for (const sec of sections) {
-    const header = sec[0] ?? "";
-    const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(header);
-    if (m) {
-      const aPath = m[1]!;
-      const bPath = m[2]!;
-      if (isSensitiveRepoPath(aPath) || isSensitiveRepoPath(bPath)) {
+export function unescapeGitQuotedPath(raw: string): string | null {
+  if (!raw.startsWith('"') || !raw.endsWith('"') || raw.length < 2) return null;
+  const inner = raw.slice(1, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (ch !== "\\") {
+      const encoded = Buffer.from(ch, "utf8");
+      for (const b of encoded) bytes.push(b);
+      continue;
+    }
+    if (i + 1 >= inner.length) return null;
+    const next = inner[++i]!;
+    if (next >= "0" && next <= "7") {
+      const oct = inner.slice(i, i + 3);
+      if (!/^[0-7]{3}$/.test(oct)) return null;
+      bytes.push(parseInt(oct, 8));
+      i += 2;
+      continue;
+    }
+    switch (next) {
+      case "a": bytes.push(0x07); break;
+      case "b": bytes.push(0x08); break;
+      case "t": bytes.push(0x09); break;
+      case "n": bytes.push(0x0a); break;
+      case "v": bytes.push(0x0b); break;
+      case "f": bytes.push(0x0c); break;
+      case "r": bytes.push(0x0d); break;
+      case '"': bytes.push(0x22); break;
+      case "\\": bytes.push(0x5c); break;
+      default:
+        return null;
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+function stripDiffPrefix(p: string, prefix: "a/" | "b/"): string | null {
+  if (!p.startsWith(prefix)) return null;
+  return p.slice(prefix.length);
+}
+
+/**
+ * Parses a `diff --git <a-token> <b-token>` header (supporting both plain and C-quoted tokens).
+ * Returns null if the header cannot be unambiguously resolved (callers MUST withhold fail-closed).
+ */
+export function parseDiffGitHeaderPaths(header: string): [string, string] | null {
+  const prefix = "diff --git ";
+  if (!header.startsWith(prefix)) return null;
+  const rest = header.slice(prefix.length);
+
+  const readToken = (src: string, start: number): { value: string; next: number } | null => {
+    if (start >= src.length) return null;
+    if (src[start] === '"') {
+      let i = start + 1;
+      while (i < src.length) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === '"') {
+          const decoded = unescapeGitQuotedPath(src.slice(start, i + 1));
+          if (decoded === null) return null;
+          return { value: decoded, next: i + 1 };
+        }
+        i++;
+      }
+      return null;
+    }
+    const sp = src.indexOf(" ", start);
+    if (sp < 0) return { value: src.slice(start), next: src.length };
+    return { value: src.slice(start, sp), next: sp };
+  };
+
+  // Fast path: quoted first token
+  if (rest.startsWith('"')) {
+    const first = readToken(rest, 0);
+    if (!first || rest[first.next] !== " ") return null;
+    const second = readToken(rest, first.next + 1);
+    if (!second || second.next !== rest.length) return null;
+    const aPath = stripDiffPrefix(first.value, "a/");
+    const bPath = stripDiffPrefix(second.value, "b/");
+    if (aPath === null || bPath === null) return null;
+    return [aPath, bPath];
+  }
+
+  // Mixed: unquoted first token, quoted second token (`diff --git a/foo "b/bar\tbaz"`)
+  const quoteIdx = rest.indexOf(' "b/');
+  if (quoteIdx > 0) {
+    const aRaw = rest.slice(0, quoteIdx);
+    const second = readToken(rest, quoteIdx + 1);
+    if (!second || second.next !== rest.length) return null;
+    const aPath = stripDiffPrefix(aRaw, "a/");
+    const bPath = stripDiffPrefix(second.value, "b/");
+    if (aPath === null || bPath === null) return null;
+    return [aPath, bPath];
+  }
+
+  // Plain unquoted tokens: `a/<path> b/<path>` (supports spaces when aPath === bPath, or single ` b/` split)
+  const bMatches: number[] = [];
+  let idx = rest.indexOf(" b/");
+  while (idx >= 0) {
+    bMatches.push(idx);
+    idx = rest.indexOf(" b/", idx + 1);
+  }
+  if (bMatches.length === 1) {
+    const splitAt = bMatches[0]!;
+    const aPath = stripDiffPrefix(rest.slice(0, splitAt), "a/");
+    const bPath = stripDiffPrefix(rest.slice(splitAt + 1), "b/");
+    if (aPath === null || bPath === null) return null;
+    return [aPath, bPath];
+  }
+  // If multiple ` b/` occurrences exist (e.g. path contains ` b/`), only accept if aPath === bPath
+  for (const splitAt of bMatches) {
+    const aPath = stripDiffPrefix(rest.slice(0, splitAt), "a/");
+    const bPath = stripDiffPrefix(rest.slice(splitAt + 1), "b/");
+    if (aPath !== null && bPath !== null && aPath === bPath) {
+      return [aPath, bPath];
+    }
+  }
+  return null;
+}
+
+export interface FilteredTrackedDiffResult {
+  diff: string;
+  withheldPaths: string[];
+  allowedPaths: string[];
+}
+
+export function filterGitDiffSectionsFailClosed(
+  rawDiff: string,
+  allowedPaths: ReadonlySet<string> | null,
+  extraSecrets: readonly string[] = [],
+  preWithheldNotices: readonly string[] = [],
+): { diff: string; withheldCount: number } {
+  const out: string[] = [...preWithheldNotices];
+  let withheldCount = preWithheldNotices.length;
+
+  if (rawDiff.trim()) {
+    const lines = rawDiff.split("\n");
+    const sections: string[][] = [];
+    let current: string[] | null = null;
+
+    for (const line of lines) {
+      if (line.startsWith("diff --git ")) {
+        if (current) sections.push(current);
+        current = [line];
+      } else if (current) {
+        current.push(line);
+      } else {
+        current = [line];
+      }
+    }
+    if (current) sections.push(current);
+
+    for (const sec of sections) {
+      const header = sec[0] ?? "";
+      const parsed = parseDiffGitHeaderPaths(header);
+      if (!parsed) {
+        withheldCount++;
+        out.push("[WITHHELD: diff section path could not be unambiguously resolved]");
+        continue;
+      }
+      const [aPath, bPath] = parsed;
+      if (
+        isSensitiveRepoPath(aPath) ||
+        isSensitiveRepoPath(bPath) ||
+        (allowedPaths !== null && (!allowedPaths.has(aPath) || !allowedPaths.has(bPath)))
+      ) {
+        withheldCount++;
         out.push(withheldPathNotice(bPath));
         continue;
       }
+      out.push(scrubFlowOutput(sec.join("\n"), extraSecrets));
     }
-    out.push(scrubFlowOutput(sec.join("\n"), extraSecrets));
   }
+
   let joined = out.join("\n");
   if (Buffer.byteLength(joined, "utf8") > MAX_TRACKED_DIFF_BYTES) {
     joined =
       joined.slice(0, MAX_TRACKED_DIFF_BYTES) +
       "\n... [TRUNCATED: tracked diff exceeded 96 KB cap; use read_file / git_diff with path to inspect further]";
   }
-  return joined;
+  return { diff: joined, withheldCount };
+}
+
+export function filterGitDiffByDenylist(rawDiff: string, extraSecrets: readonly string[] = []): string {
+  return filterGitDiffSectionsFailClosed(rawDiff, null, extraSecrets).diff;
+}
+
+export function buildFilteredTrackedDiffSync(params: {
+  runGit: (args: readonly string[]) => { ok: true; stdout: string } | { ok: false; error: string };
+  diffRefArgs: readonly string[];
+  pathFilter?: string;
+  extraSecrets?: readonly string[];
+}): { ok: true; result: FilteredTrackedDiffResult } | { ok: false; error: string } {
+  const { runGit, diffRefArgs, pathFilter, extraSecrets = [] } = params;
+  const metaArgs = ["diff", "--no-ext-diff", "--no-textconv", "-z", "--name-status", ...diffRefArgs, "--"];
+  if (pathFilter) metaArgs.push(pathFilter);
+  const metaRes = runGit(metaArgs);
+  if (!metaRes.ok) return metaRes;
+
+  const entries = parseGitDiffNameStatusZ(metaRes.stdout);
+  const allowedSet = new Set<string>();
+  const withheldSet = new Set<string>();
+  for (const entry of entries) {
+    const anySensitive = entry.paths.some((p) => isSensitiveRepoPath(p));
+    if (anySensitive) {
+      for (const p of entry.paths) {
+        if (isSensitiveRepoPath(p)) withheldSet.add(p);
+      }
+    } else {
+      for (const p of entry.paths) allowedSet.add(p);
+    }
+  }
+
+  const withheldPaths = [...withheldSet].sort();
+  const allowedPaths = [...allowedSet].sort();
+  const preNotices = withheldPaths.map((p) => withheldPathNotice(p));
+
+  let rawAllowedDiff = "";
+  if (allowedPaths.length > 0) {
+    const diffArgs = ["diff", "--no-ext-diff", "--no-textconv", ...diffRefArgs, "--", ...allowedPaths];
+    const diffRes = runGit(diffArgs);
+    if (!diffRes.ok) return diffRes;
+    rawAllowedDiff = diffRes.stdout;
+  }
+
+  const filtered = filterGitDiffSectionsFailClosed(rawAllowedDiff, allowedSet, extraSecrets, preNotices);
+  return {
+    ok: true,
+    result: {
+      diff: filtered.diff,
+      withheldPaths,
+      allowedPaths,
+    },
+  };
+}
+
+export async function buildFilteredTrackedDiffAsync(params: {
+  runGit: (
+    args: readonly string[],
+  ) => Promise<{ ok: true; stdout: string } | { ok: false; error: string; aborted?: boolean }>;
+  diffRefArgs: readonly string[];
+  pathFilter?: string;
+  extraSecrets?: readonly string[];
+}): Promise<{ ok: true; result: FilteredTrackedDiffResult } | { ok: false; error: string; aborted?: boolean }> {
+  const { runGit, diffRefArgs, pathFilter, extraSecrets = [] } = params;
+  const metaArgs = ["diff", "--no-ext-diff", "--no-textconv", "-z", "--name-status", ...diffRefArgs, "--"];
+  if (pathFilter) metaArgs.push(pathFilter);
+  const metaRes = await runGit(metaArgs);
+  if (!metaRes.ok) return metaRes;
+
+  const entries = parseGitDiffNameStatusZ(metaRes.stdout);
+  const allowedSet = new Set<string>();
+  const withheldSet = new Set<string>();
+  for (const entry of entries) {
+    const anySensitive = entry.paths.some((p) => isSensitiveRepoPath(p));
+    if (anySensitive) {
+      for (const p of entry.paths) {
+        if (isSensitiveRepoPath(p)) withheldSet.add(p);
+      }
+    } else {
+      for (const p of entry.paths) allowedSet.add(p);
+    }
+  }
+
+  const withheldPaths = [...withheldSet].sort();
+  const allowedPaths = [...allowedSet].sort();
+  const preNotices = withheldPaths.map((p) => withheldPathNotice(p));
+
+  let rawAllowedDiff = "";
+  if (allowedPaths.length > 0) {
+    const diffArgs = ["diff", "--no-ext-diff", "--no-textconv", ...diffRefArgs, "--", ...allowedPaths];
+    const diffRes = await runGit(diffArgs);
+    if (!diffRes.ok) return diffRes;
+    rawAllowedDiff = diffRes.stdout;
+  }
+
+  const filtered = filterGitDiffSectionsFailClosed(rawAllowedDiff, allowedSet, extraSecrets, preNotices);
+  return {
+    ok: true,
+    result: {
+      diff: filtered.diff,
+      withheldPaths,
+      allowedPaths,
+    },
+  };
 }
 
 export function collectPostImplChanges(

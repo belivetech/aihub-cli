@@ -143,6 +143,44 @@ You can change any role in three ways (precedence per role: **CLI flag > saved `
 - **Secret boundary & artifacts:** Run state and diffs are stored in `~/.aihub/runs/<repo-hash>/<run-id>/` (`0600`) and automatically pruned after 14 days (keeping up to 20 runs per repo). Sensitive data files (`.env*`, `*.pem`, `*.key`, data `*credentials*`/`*secret*`, `.git/config`) are withheld with explicit `[WITHHELD]` markers while source files like `src/credentials.ts` remain readable. Pattern redaction in flow outputs is best-effort defense in depth alongside the filename denylist — not a full DLP guarantee.
 - **Dirty working trees:** Passing `--allow-dirty` permits starting with uncommitted tracked edits; pre-existing edits on already-modified files will appear in `git diff` during verification.
 
+## Second-model MCP server (`aihub mcp`)
+
+Stay inside your native coding CLI (`aihub codex`, `aihub claude`, or `aihub agy`) with all of your existing skills and MCP servers (Jira, Slack, GitHub), and call a second model through BeLive AI Hub for independent plan review and diff verification:
+
+```bash
+aihub mcp --cwd /path/to/clean/worktree [--base-ref origin/main] [--max-usd 1.00] [--max-turns 12] [--timeout-s 300] [--max-concurrent 1]
+```
+
+### Exposed tools (strictly read-only)
+
+| Tool | Billable? | Purpose |
+| --- | --- | --- |
+| `aihub_diff_snapshot` | No (local only) | Computes canonical `diff_sha256` over committed-since-base + staged + unstaged + contained untracked files so test runs can be tied to the exact reviewed code. |
+| `aihub_review_plan` | Yes (AI Hub API) | Reviews `plan_md` against the pinned worktree using an explicit canonical AI Hub model (`<model>[@effort]`) and read-only repo tools; returns `{ verdict, summary, findings, model, usage, turns, elapsed_ms }`. |
+| `aihub_verify_diff` | Yes (AI Hub API) | Verifies the filtered comparison diff and fresh `command_results` against `plan_md`'s `## Acceptance Criteria` and `## Verification Commands`; returns `pass`, `fail`, or `unverified` with `unverified_reasons` and `forced_fail_reasons`. |
+
+### Manual registration (pilot)
+
+Register `aihub mcp` manually in your native CLI's MCP config without storing any API key in config or argv (it inherits `BELIVE_TOKENHUB_API_KEY` or `~/.aihub/credentials.json` via `resolveApiKey`, and enforces the env-only guard on custom `--base-url`):
+
+```json
+{
+  "mcpServers": {
+    "belive-aihub": {
+      "command": "aihub",
+      "args": ["mcp", "--cwd", "/path/to/clean/worktree", "--base-ref", "origin/main"]
+    }
+  }
+}
+```
+
+### Security boundaries & data disclosure
+
+- **Pinned worktree & merge-base:** `--cwd` and `--base-ref` (`git merge-base <base-ref> HEAD`, or `HEAD` if omitted) are resolved once at startup. Tool schemas forbid `cwd` and `base_ref` arguments so callers cannot redirect the server mid-session.
+- **Strictly read-only & fail-closed diff filtering:** Exposes only read-only repo tools (zero shell execution, zero file writes). Both the initial comparison diff and follow-up `git_diff` tool results use NUL-delimited Git path metadata (`git diff -z --name-status`) to enforce the sensitive-file denylist on plain, renamed, and Git-quoted paths, withholding any unresolvable section fail-closed. Untracked symlinks hash only their path and `readlink` target without following.
+- **Whole-request limits & cancellation:** One deadline (`--timeout-s`, default `300s`) and `AbortSignal` covers snapshot hashing, async Git subprocesses, and HTTP inference; MCP `notifications/cancelled` aborts immediately. `--max-usd` (default `$1.00`) is an **estimated** pre-turn spend cap (models without catalogue pricing report `pricing_known: false` and estimate `$0`); JSON repair counts against `--max-turns` (default `12`).
+- **Data disclosure:** Selected repository files, Jira/plan excerpts, and verification command outputs read by or passed to `aihub mcp` are sent to BeLive AI Hub for inference after secret redaction (`scrubFlowOutput`) and sensitive-file denylist filtering.
+
 ## Isolation and security boundaries
 
 | Launcher | Isolation mechanism | Shares existing harness state? | Notes |
