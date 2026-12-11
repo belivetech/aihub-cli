@@ -129,29 +129,27 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
     //    - Replace exact skipped commands with CMD.
     //    - Before the skipped-status verb (`was/were skipped`, `not executed/run`, `unexecuted`),
     //      only CMD placeholders and closed verification-subject words are allowed.
-    //    - After the skipped-status verb, only closed verification-evidence words (plus CMD / AC<n>)
-    //      are allowed — so neither conjunctions nor commas can smuggle a code defect into the finding.
+    //    - After the skipped-status verb, only pure skipped-verification consequence structures are
+    //      allowed (empty / "during verification" / "by user" / "leaving <noun list> unverified|unexecuted"
+    //      with no finite verb or defect predicate / "so AC<n> remains unverified").
+    //      Parenthetical test descriptions (already checked against CODE_DEFECT_RE above) are stripped
+    //      before matching the consequence structure so real reports like verify-r1.md pass while
+    //      mixed blockers (", worker db cleanup is missing", ", build did not pass", ", cache invalidation is questionable") fail.
     const ALLOWED_LEADING_WORDS = new Set([
       "a", "all", "and", "build", "check", "checks", "ci", "cmd", "command", "commands",
       "e2e", "for", "full", "integration", "lint", "of", "plan", "planned", "pr",
       "regression", "required", "suite", "suites", "test", "tests", "the", "typecheck",
       "unit", "verification",
     ]);
-    const ALLOWED_AFTER_SKIP_WORDS = new Set([
-      "a", "all", "an", "and", "are", "as", "at", "be", "because", "been", "being", "build",
-      "by", "can", "cannot", "cant", "check", "checks", "chose", "chosen", "ci", "cleanup",
-      "cmd", "command", "commands", "complete", "completed", "confirm", "confirmed", "could",
-      "couldnt", "criteria", "criterion", "db", "dbs", "did", "didnt", "drop", "dropped",
-      "due", "during", "e2e", "ensure", "evidence", "executed", "execution", "for", "from",
-      "full", "have", "in", "integration", "is", "it", "leaving", "left", "lint", "missing",
-      "no", "not", "of", "on", "operator", "or", "output", "pass", "passed", "pending",
-      "plan", "planned", "pr", "prove", "proven", "regression", "remain", "remaining",
-      "remains", "required", "result", "results", "run", "running", "session", "skip",
-      "skipped", "so", "status", "step", "still", "suite", "suites", "test", "tests", "that",
-      "the", "therefore", "this", "to", "typecheck", "unable", "unconfirmed", "unexecuted",
-      "unit", "unrun", "untested", "unverified", "user", "verification", "verified", "verify",
-      "was", "were", "without", "worker",
-    ]);
+    const AFTER_SKIP_SIMPLE_RE =
+      /^\s*(?:(?:during\s+verification|by\s+(?:the\s+)?(?:user|operator))(?:\s*,?\s*(?:so|therefore)\s+(?:ac\d+|the\s+(?:criterion|criteria|suite|check|verification)|it)\s+(?:is|are|remains?|could\s+not\s+be|cannot\s+be|was\s+not|were\s+not)\s+(?:unverified|verified|confirmed|executed|run|proven))?)?\s*\.?$/i;
+    const AFTER_SKIP_LEAVING_RE =
+      /^\s*,?\s*(?:leaving|making)\s+(.+?)\s+(?:unverified|unexecuted|untested|unrun|unconfirmed|pending)\s*\.?$/i;
+    const AFTER_SKIP_SO_RE =
+      /^\s*,?\s*(?:so|therefore)\s+(?:ac\d+|the\s+(?:criterion|criteria|suite|check|verification)|it)\s+(?:is|are|remains?|could\s+not\s+be|cannot\s+be|was\s+not|were\s+not)\s+(?:unverified|verified|confirmed|executed|run|proven)\s*\.?$/i;
+    const FINITE_OR_DEFECT_PREDICATE_RE =
+      /\b(?:is|are|was|were|be|been|being|has|have|had|does|did|do|can|cannot|can't|could|should|would|will|must|may|might|fails?|failed|failing|broken|missing|wrong|incorrect|invalid|questionable|stale|unsafe|dropped|drops|leaks?|crashes?|skips|omits?)\b/i;
+
     let normalizedIssue = f.issue;
     for (const s of [...unexecutedRequired].sort((a, b) => b.command.length - a.command.length)) {
       normalizedIssue = normalizedIssue.split(s.command).join(" CMD ");
@@ -166,9 +164,16 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
       const beforeSkip = clause.slice(0, skipMatch.index);
       const leadingWords = beforeSkip.toLowerCase().match(/[a-z0-9]+/g) ?? [];
       if (leadingWords.some((w) => !ALLOWED_LEADING_WORDS.has(w) && !/^ac\d+$/.test(w))) return false;
-      const afterSkip = clause.slice(skipMatch.index + skipMatch[0].length);
-      const trailingWords = afterSkip.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-      if (trailingWords.some((w) => !ALLOWED_AFTER_SKIP_WORDS.has(w) && !/^ac\d+$/.test(w))) return false;
+      const afterSkipRaw = clause.slice(skipMatch.index + skipMatch[0].length);
+      const afterSkip = afterSkipRaw.replace(/\([^()]*\)/g, " ").replace(/\s+/g, " ").trim();
+      if (AFTER_SKIP_SIMPLE_RE.test(afterSkip) || AFTER_SKIP_SO_RE.test(afterSkip)) {
+        continue;
+      }
+      const leavingMatch = AFTER_SKIP_LEAVING_RE.exec(afterSkip);
+      if (leavingMatch && leavingMatch[1] && !FINITE_OR_DEFECT_PREDICATE_RE.test(leavingMatch[1])) {
+        continue;
+      }
+      return false;
     }
   }
   return true;

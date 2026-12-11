@@ -1254,6 +1254,81 @@ describe("flow engine", () => {
         skippedCmds: [{ command: "pnpm test:pr" }],
       }),
     ).toBe(false);
+    // Mixed blockers using verification vocabulary MUST still stay "fail"
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "Mixed blocker using verification words",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC2", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "Verification Commands",
+              issue: "`pnpm test:pr` was skipped, worker db cleanup is missing.",
+              suggestion: "Run `pnpm test:pr`.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr" }],
+      }),
+    ).toBe(false);
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "Mixed blocker claiming build did not pass",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC2", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "Verification Commands",
+              issue: "`pnpm test:pr` was skipped, build did not pass.",
+              suggestion: "Run `pnpm test:pr`.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr" }],
+      }),
+    ).toBe(false);
+    // Verbatim real five-ticket verification report finding MUST pause as verify_unverified
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "All five ticket implementations pass typecheck and build, but AC6 is unverified because commands were skipped.",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC6", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "packages/channel-slack/test/blocks.test.ts:56",
+              issue: "`pnpm vitest run packages/channel-slack/test/blocks.test.ts`, `pnpm test:pr`, and `pnpm test:drop-worker-dbs` were skipped, leaving the full PR suite, worker DB cleanup, and `blocks.test.ts` (including `## **Weekly update**` heading stripping and >150-char/link header fallback assertions) unexecuted.",
+              suggestion: "Run `pnpm vitest run packages/channel-slack/test/blocks.test.ts`, `pnpm test:pr`, and `pnpm test:drop-worker-dbs` and confirm all pass.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [
+          { command: "pnpm vitest run packages/channel-slack/test/blocks.test.ts" },
+          { command: "pnpm test:pr" },
+          { command: "pnpm test:drop-worker-dbs" },
+        ],
+      }),
+    ).toBe(true);
     expect(summarizeVerificationOutput("line 1\nTest Files  3 passed (3)\n")).toBe("Test Files  3 passed (3)");
   });
 });
