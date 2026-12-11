@@ -148,7 +148,19 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
     const AFTER_SKIP_SO_RE =
       /^\s*,?\s*(?:so|therefore)\s+(?:ac\d+|the\s+(?:criterion|criteria|suite|check|verification)|it)\s+(?:is|are|remains?|could\s+not\s+be|cannot\s+be|was\s+not|were\s+not)\s+(?:unverified|verified|confirmed|executed|run|proven)\s*\.?$/i;
     const FINITE_OR_DEFECT_PREDICATE_RE =
-      /\b(?:is|are|was|were|be|been|being|has|have|had|does|did|do|can|cannot|can't|could|should|would|will|must|may|might|fails?|failed|failing|broken|missing|wrong|incorrect|invalid|questionable|stale|unsafe|dropped|drops|leaks?|crashes?|skips|omits?)\b/i;
+      /\b(?:is|are|was|were|be|been|being|has|have|had|does|did|do|can|cannot|can't|could|should|would|will|must|may|might|fails?|failed|failing|failure|broken|missing|wrong|incorrect|invalid|questionable|stale|unsafe|dropped|drops|leaks?|crashes?|skips|omits?|risk|risks|gap|gaps|flaw|flaws|issue|issues|problem|problems|bug|bugs|defect|defects|vulnerability|exposure|overflow|injection|corruption|deadlock|staleness|drift|error|errors)\b/i;
+    const ALLOWED_LEAVING_NOUNS = new Set([
+      "a", "all", "an", "and", "build", "check", "checks", "ci", "cleanup", "cmd", "command",
+      "commands", "criteria", "criterion", "db", "dbs", "e2e", "for", "full", "integration",
+      "it", "lint", "of", "or", "plan", "planned", "pr", "regression", "required", "suite",
+      "suites", "test", "tests", "the", "typecheck", "unit", "verification", "worker",
+    ]);
+    const skippedCmdTokens = new Set<string>();
+    for (const s of unexecutedRequired) {
+      for (const tok of s.command.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+        skippedCmdTokens.add(tok);
+      }
+    }
 
     let normalizedIssue = f.issue;
     for (const s of [...unexecutedRequired].sort((a, b) => b.command.length - a.command.length)) {
@@ -169,7 +181,13 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
         .replace(/\(([^()]*)\)/g, (full, inner: string) => {
           const trimmed = inner.trim();
           if (/^(?:not\s+(?:run|executed)|user\s+chose\s+skip)$/i.test(trimmed)) return " ";
-          if (/^including\b/i.test(trimmed) && !FINITE_OR_DEFECT_PREDICATE_RE.test(trimmed)) return " ";
+          if (
+            /^including\b/i.test(trimmed) &&
+            /\b(?:assertions?|tests?|test\s+cases?|checks?|coverage)\s*$/i.test(trimmed) &&
+            !FINITE_OR_DEFECT_PREDICATE_RE.test(trimmed)
+          ) {
+            return " ";
+          }
           return full;
         })
         .replace(/\s+/g, " ")
@@ -179,7 +197,10 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
       }
       const leavingMatch = AFTER_SKIP_LEAVING_RE.exec(afterSkip);
       if (leavingMatch && leavingMatch[1] && !FINITE_OR_DEFECT_PREDICATE_RE.test(leavingMatch[1])) {
-        continue;
+        const leavingWords = leavingMatch[1].toLowerCase().match(/[a-z0-9]+/g) ?? [];
+        if (leavingWords.every((w) => ALLOWED_LEAVING_NOUNS.has(w) || skippedCmdTokens.has(w) || /^ac\d+$/.test(w))) {
+          continue;
+        }
       }
       return false;
     }

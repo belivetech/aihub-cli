@@ -1348,6 +1348,53 @@ describe("flow engine", () => {
         skippedCmds: [{ command: "pnpm test:pr" }],
       }),
     ).toBe(false);
+    // Substantive findings phrased purely as noun phrases MUST NOT become unverified
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "Noun-phrase defect inside leaving clause",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC2", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "Verification Commands",
+              issue: "`pnpm test:pr` was skipped, leaving cache invalidation risk and AC2 unverified.",
+              suggestion: "Run `pnpm test:pr`.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr" }],
+      }),
+    ).toBe(false);
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "Noun-phrase defect inside including parenthetical",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC2", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "Verification Commands",
+              issue: "`pnpm test:pr` was skipped, leaving AC2 (including tenant isolation gap) unverified.",
+              suggestion: "Run `pnpm test:pr`.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr" }],
+      }),
+    ).toBe(false);
     // Verbatim real five-ticket verification report finding MUST pause as verify_unverified
     expect(
       isEvidenceOnlyUnverifiedVerdict({
