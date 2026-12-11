@@ -30,7 +30,7 @@ Tools exposed (strictly read-only; workspace & comparison base pinned at startup
 Options:
   --cwd <dir>            Worktree directory to pin at startup (default: current directory)
   --base-ref <ref>       Optional Git ref (e.g. origin/main); pins git merge-base <ref> HEAD
-  --max-usd <n>          Estimated pre-turn spend cap in USD per call (default: 1.00)
+  --max-usd <n>          Estimated pre-turn spend cap in USD per call (default: 3.00)
   --max-turns <n>        Maximum API turns per call including repair (default: 12)
   --timeout-s <n>        Whole-request wall-clock deadline in seconds (default: 300)
   --max-concurrent <n>   Maximum concurrent tools/call requests (default: 1)
@@ -64,7 +64,7 @@ function takeFlag(args: readonly string[], idx: number, flag: string): [string, 
 export function parseMcpArgs(args: readonly string[]): ParsedMcpArgs {
   const parsed: ParsedMcpArgs = {
     help: false,
-    maxUsd: 1.0,
+    maxUsd: 3.0,
     maxTurns: 12,
     timeoutS: 300,
     maxConcurrent: 1,

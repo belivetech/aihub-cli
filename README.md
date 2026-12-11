@@ -148,7 +148,7 @@ You can change any role in three ways (precedence per role: **CLI flag > saved `
 Stay inside your native coding CLI (`aihub codex`, `aihub claude`, or `aihub agy`) with all of your existing skills and MCP servers (Jira, Slack, GitHub), and call a second model through BeLive AI Hub for independent plan review and diff verification:
 
 ```bash
-aihub mcp --cwd /path/to/clean/worktree [--base-ref origin/main] [--max-usd 1.00] [--max-turns 12] [--timeout-s 300] [--max-concurrent 1]
+aihub mcp --cwd /path/to/clean/worktree [--base-ref origin/main] [--max-usd 3.00] [--max-turns 12] [--timeout-s 300] [--max-concurrent 1]
 ```
 
 ### Exposed tools (strictly read-only)
@@ -161,7 +161,18 @@ aihub mcp --cwd /path/to/clean/worktree [--base-ref origin/main] [--max-usd 1.00
 
 ### Manual registration (pilot)
 
-Register `aihub mcp` manually in your native CLI's MCP config without storing any API key in config or argv (it inherits `BELIVE_TOKENHUB_API_KEY` or `~/.aihub/credentials.json` via `resolveApiKey`, and enforces the env-only guard on custom `--base-url`):
+Register `aihub mcp` manually in your native CLI's MCP config without storing any API key in config or argv (it inherits `BELIVE_TOKENHUB_API_KEY` or `~/.aihub/credentials.json` via `resolveApiKey`, and enforces the env-only guard on custom `--base-url`).
+
+For **Codex (`aihub codex`)**, register persistently inside AI Hub's isolated `CODEX_HOME` (`~/.aihub/codex/prod/config.toml` preserves user `[mcp_servers.*]` tables across launches; inline `-c` overrides are ephemeral and dropped on `codex resume`):
+
+```bash
+CODEX_HOME=~/.aihub/codex/prod codex mcp add belive_aihub -- \
+  aihub mcp --cwd /path/to/clean/worktree --base-ref origin/main --max-usd 3.00
+```
+
+Because `aihub codex` isolates `CODEX_HOME` from `~/.codex`, register any external MCP servers you want inside Codex sessions (such as Jira/Atlassian) using the same `CODEX_HOME=~/.aihub/codex/prod codex mcp add ...` prefix.
+
+For **Claude Code** or **Antigravity** JSON MCP configs:
 
 ```json
 {
@@ -178,7 +189,7 @@ Register `aihub mcp` manually in your native CLI's MCP config without storing an
 
 - **Pinned worktree & merge-base:** `--cwd` and `--base-ref` (`git merge-base <base-ref> HEAD`, or `HEAD` if omitted) are resolved once at startup. Tool schemas forbid `cwd` and `base_ref` arguments so callers cannot redirect the server mid-session.
 - **Strictly read-only & fail-closed diff filtering:** Exposes only read-only repo tools (zero shell execution, zero file writes). Both the initial comparison diff and follow-up `git_diff` tool results use NUL-delimited Git path metadata (`git diff -z --name-status`) to enforce the sensitive-file denylist on plain, renamed, and Git-quoted paths, withholding any unresolvable section fail-closed. Untracked symlinks hash only their path and `readlink` target without following.
-- **Whole-request limits & cancellation:** One deadline (`--timeout-s`, default `300s`) and `AbortSignal` covers snapshot hashing, async Git subprocesses, and HTTP inference; MCP `notifications/cancelled` aborts immediately. `--max-usd` (default `$1.00`) is an **estimated** pre-turn spend cap (models without catalogue pricing report `pricing_known: false` and estimate `$0`); JSON repair counts against `--max-turns` (default `12`).
+- **Whole-request limits & cancellation:** One deadline (`--timeout-s`, default `300s`) and `AbortSignal` covers snapshot hashing, async Git subprocesses, and HTTP inference; MCP `notifications/cancelled` aborts immediately. `--max-usd` (default `$3.00`) is an **estimated** pre-turn spend cap (models without catalogue pricing report `pricing_known: false` and estimate `$0`); JSON repair counts against `--max-turns` (default `12`).
 - **Data disclosure:** Selected repository files, Jira/plan excerpts, and verification command outputs read by or passed to `aihub mcp` are sent to BeLive AI Hub for inference after secret redaction (`scrubFlowOutput`) and sensitive-file denylist filtering.
 
 ## Isolation and security boundaries
