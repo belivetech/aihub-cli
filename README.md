@@ -161,29 +161,35 @@ aihub mcp --cwd /path/to/clean/worktree [--base-ref origin/main] [--max-usd 3.00
 
 ### Manual registration (pilot)
 
-Register `aihub mcp` manually in your native CLI's MCP config without storing any API key in config or argv (it inherits `BELIVE_TOKENHUB_API_KEY` or `~/.aihub/credentials.json` via `resolveApiKey`, and enforces the env-only guard on custom `--base-url`).
+Register `aihub mcp` manually in your native CLI's MCP config without storing any API key in config or argv (it inherits `BELIVE_TOKENHUB_API_KEY` or `~/.aihub/credentials.json` via `resolveApiKey`, and enforces the env-only guard on custom `--base-url`). All three tools declare standard MCP `annotations` (`readOnlyHint: true`, `destructiveHint: false`).
 
-For **Codex (`aihub codex`)**, register persistently inside AI Hub's isolated `CODEX_HOME` (`~/.aihub/codex/prod/config.toml` preserves user `[mcp_servers.*]` tables across launches; inline `-c` overrides are ephemeral and dropped on `codex resume`):
+- **Codex (`aihub codex`):** Add a `[mcp_servers.belive_aihub]` block to `~/.aihub/codex/prod/config.toml` (`aihub codex` preserves user `[mcp_servers.*]` tables across launches; inline `-c` overrides are ephemeral and dropped on `codex resume`). Include `env_vars` so Codex's stdio launcher forwards `BELIVE_TOKENHUB_API_KEY` / `AIHUB_HOME`, and set `tool_timeout_sec = 330` (30 s buffer over `aihub mcp`'s 300 s deadline):
 
-```bash
-CODEX_HOME=~/.aihub/codex/prod codex mcp add belive_aihub -- \
-  aihub mcp --cwd /path/to/clean/worktree --base-ref origin/main --max-usd 3.00
+```toml
+[mcp_servers.belive_aihub]
+command = "aihub"
+args = ["mcp"]
+env_vars = ["BELIVE_TOKENHUB_API_KEY", "AIHUB_HOME"]
+tool_timeout_sec = 330
 ```
 
-Because `aihub codex` isolates `CODEX_HOME` from `~/.codex`, register any external MCP servers you want inside Codex sessions (such as Jira/Atlassian) using the same `CODEX_HOME=~/.aihub/codex/prod codex mcp add ...` prefix.
+  - *Worktree & base-ref note:* Omit `--cwd` when launching `aihub codex` from inside the target worktree (`cd <repo>/.wt-<task> && aihub codex`) so `aihub mcp` pins that worktree automatically. Pass `--cwd <path>` only if you launch from a parent directory, and pass `--base-ref origin/main` (or `origin/develop`) when comparing against a specific branch rather than `HEAD`.
+  - Because `aihub codex` isolates `CODEX_HOME` from `~/.codex`, register any external MCP servers you want inside Codex sessions (such as Jira/Atlassian) using `CODEX_HOME=~/.aihub/codex/prod codex mcp add ...`.
 
-For **Claude Code** or **Antigravity** JSON MCP configs:
+- **Claude Code (`aihub claude`):** Add to `.mcp.json` or `~/.claude.json` (export `MCP_TOOL_TIMEOUT=330000` so long Astra/Gemini reviews do not time out):
 
 ```json
 {
   "mcpServers": {
-    "belive-aihub": {
+    "belive_aihub": {
       "command": "aihub",
-      "args": ["mcp", "--cwd", "/path/to/clean/worktree", "--base-ref", "origin/main"]
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+- **Antigravity (`aihub agy` / IDE):** Add the same `mcpServers.belive_aihub` entry to `~/.gemini/antigravity/mcp_config.json` (or `~/.gemini/config/mcp_config.json`). For the Antigravity IDE desktop app (which may not inherit `~/.zshrc`), run `aihub setup` once so `aihub mcp` reads `~/.aihub/credentials.json` without storing keys in JSON.
 
 ### Security boundaries & data disclosure
 

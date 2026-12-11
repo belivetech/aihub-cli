@@ -558,12 +558,42 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
     await waitForCount(3);
 
     expect(responses[0]?.id).toBe(1);
-    const toolsList = (responses[1]?.result as { tools: Array<{ name: string }> }).tools;
+    const toolsList = (
+      responses[1]?.result as {
+        tools: Array<{
+          name: string;
+          annotations?: {
+            readOnlyHint: boolean;
+            destructiveHint: boolean;
+            idempotentHint: boolean;
+            openWorldHint: boolean;
+          };
+        }>;
+      }
+    ).tools;
     expect(toolsList.map((t) => t.name)).toEqual([
       "aihub_diff_snapshot",
       "aihub_review_plan",
       "aihub_verify_diff",
     ]);
+    expect(toolsList[0]?.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(toolsList[1]?.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    });
+    expect(toolsList[2]?.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    });
     expect((responses[2]?.result as { isError: boolean }).isError).toBe(false);
 
     // Start slow review call (id=4), send concurrent call (id=5) -> must reject with -32001, then cancel id=4

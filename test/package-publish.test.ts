@@ -26,7 +26,7 @@ describe("public npm package readiness", () => {
   it("pins unscoped belive-aihub metadata, public registry config, and provenance-compatible repository URL", () => {
     const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     expect(pkg.name).toBe("belive-aihub");
-    expect(pkg.version).toBe("0.8.1");
+    expect(pkg.version).toBe("0.8.2");
     expect(pkg.private).toBeUndefined();
     expect(pkg.dependencies).toBeUndefined();
     expect(pkg.bin).toEqual({
