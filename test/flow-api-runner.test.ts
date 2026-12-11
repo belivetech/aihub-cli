@@ -214,4 +214,70 @@ describe("flow api-runner", () => {
     ).rejects.toThrow(BudgetExceededError);
     expect(calls).toBe(1);
   });
+
+  it("never prints raw model-supplied tool arguments or escape sequences in onProgress", async () => {
+    let turn = 0;
+    const origin = await startMockGateway((_req, _body, res) => {
+      turn++;
+      res.writeHead(200, { "content-type": "application/json", "x-generation-id": `req_p_${turn}` });
+      if (turn === 1) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "call_ansi",
+                      type: "function",
+                      function: {
+                        name: "search_text",
+                        arguments: JSON.stringify({
+                          path: "\u001b]0;PWNED\u0007/etc/passwd",
+                          pattern: "\u001b[31msk-tokenhub-live-leaked123456\u001b[0m",
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 10 },
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: "done" } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        }),
+      );
+    });
+
+    const progressLines: string[] = [];
+    await runApiAgent({
+      stage: "verify",
+      round: 1,
+      apiOrigin: origin,
+      apiKey: "sk-tokenhub-live-testkey",
+      model: "google/gemini-4-hydrogen",
+      systemPrompt: "Audit",
+      userPrompt: "Check",
+      toolset: dummyTools,
+      maxTurns: 4,
+      onProgress: (line) => progressLines.push(line),
+    });
+
+    expect(progressLines.some((l) => l.includes("search_text"))).toBe(true);
+    for (const line of progressLines) {
+      expect(line).not.toContain("\u001b");
+      expect(line).not.toContain("\u0007");
+      expect(line).not.toContain("PWNED");
+      expect(line).not.toContain("sk-tokenhub-live-leaked123456");
+      expect(line).not.toContain("/etc/passwd");
+    }
+  });
 });

@@ -1115,6 +1115,53 @@ describe("flow engine", () => {
         skippedCmds: [{ command: "pnpm test:pr", reason: "overridden by --verify-cmd" }],
       }),
     ).toBe(false);
+    // Skip wording inside a real code-defect finding MUST NOT downgrade fail to unverified
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "Auth handler skips tenant check",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC2", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "src/auth.ts:42",
+              issue: "Auth handler skips tenant check; pnpm test:pr was skipped.",
+              suggestion: "Enforce tenant check.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr" }],
+      }),
+    ).toBe(false);
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "Parser skipped validation",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC2", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "major",
+              location: "src/parser.ts:12",
+              issue: "Parser skipped empty-line validation when reading config.",
+              suggestion: "Validate empty lines.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr" }],
+      }),
+    ).toBe(false);
     expect(summarizeVerificationOutput("line 1\nTest Files  3 passed (3)\n")).toBe("Test Files  3 passed (3)");
   });
 });

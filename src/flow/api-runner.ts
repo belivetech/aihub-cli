@@ -286,13 +286,8 @@ export async function runApiAgent<T = unknown>(
       } catch {
         parsedArgs = {};
       }
-      const targetArg =
-        typeof parsedArgs.path === "string"
-          ? ` ${parsedArgs.path}`
-          : typeof parsedArgs.pattern === "string"
-            ? ` "${parsedArgs.pattern.slice(0, 40)}"`
-            : "";
-      opts.onProgress?.(`turn ${turn}/${maxTurns} (${elapsedLabel()}) · ${tc.function.name}${targetArg}`);
+      const safeToolName = tc.function.name.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 64) || "tool";
+      opts.onProgress?.(`turn ${turn}/${maxTurns} (${elapsedLabel()}) · ${safeToolName}`);
       const output = opts.toolset.execute(tc.function.name, parsedArgs);
       messages.push({
         role: "tool",

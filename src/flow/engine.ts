@@ -49,10 +49,10 @@ const MIN_REPAIR_REMAINING_MS = 15_000;
 const CLI_HEARTBEAT_INTERVAL_MS = 20_000;
 
 const EVIDENCE_ONLY_SKIP_RE =
-  /\b(skip(?:ped)?|not\s+(?:run|executed|verified)|unexecuted|unrun|unverified|omitted\s+verification|missing\s+verification\s+evidence)\b/i;
+  /\b(?:was\s+skipped|were\s+skipped|not\s+(?:run|executed|verified)|unexecuted|unrun|skipped\s*\(not\s+executed\))\b/i;
 
 const CODE_DEFECT_RE =
-  /\b(syntax\s+error|type\s+error|compilation\s+error|runtime\s+error|bug|defect|regression|broken|incorrect\s+implementation|wrong\s+behavior|does\s+not\s+implement|missing\s+implementation|failed\s+assertion|assertion\s+failed|exited\s+with\s+code|timed\s+out)\b/i;
+  /\b(?:syntax\s+error|type\s+error|compilation\s+error|runtime\s+error|bug|defect|regression|broken|incorrect|wrong|invalid|bypass(?:es|ed)?|leak(?:s|ed|ing)?|crash(?:es|ed)?|race\s+condition|unsafe|mismatch|stale|skips\s+\w+|omits?\s+\w+|fails?\s+to|does\s+not|doesn't|do\s+not|cannot|can't|unable\s+to|instead\s+of|without\s+\w+|missing\s+(?:check|validation|guard|handling|implementation|error)|assertion\s+failed|exited\s+with\s+code|timed\s+out)\b/i;
 
 /**
  * Extracts a concise single-line summary from verification command output (preferring
@@ -107,9 +107,10 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
   for (const f of seriousFindings) {
     const combined = `${f.issue} ${f.suggestion ?? ""}`;
     if (CODE_DEFECT_RE.test(combined)) return false;
+    // Require BOTH an explicit reference to an actually skipped required command AND explicit skipped-verification wording
     const mentionsSkippedCmd = unexecutedRequired.some((s) => f.issue.includes(s.command));
     const mentionsSkipWording = EVIDENCE_ONLY_SKIP_RE.test(f.issue);
-    if (!mentionsSkippedCmd && !mentionsSkipWording) return false;
+    if (!mentionsSkippedCmd || !mentionsSkipWording) return false;
   }
   return true;
 }
