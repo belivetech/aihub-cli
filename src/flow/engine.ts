@@ -125,15 +125,46 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
     const mentionsSkipWording = EVIDENCE_ONLY_SKIP_RE.test(f.issue);
     if (!mentionsSkippedCmd || !mentionsSkipWording) return false;
 
-    // 4. Every semicolon/sentence clause in issue must be about skipped verification (prevents mixed clauses like "Auth needs work; pnpm test:pr was skipped")
-    const clauses = f.issue
+    // 4. Every semicolon/sentence clause in issue must be purely about skipped verification:
+    //    - Replace exact skipped commands with <CMD>.
+    //    - Before the skipped-status verb (`was/were skipped`, `not executed/run`, `unexecuted`),
+    //      only <CMD> placeholders and closed verification-subject filler words are allowed
+    //      (rejects mixed single-clause blockers like "Cache invalidation is questionable and `pnpm test:pr` was skipped").
+    //    - Any trailing conjunction clause (`and ...`, `but ...`, `while ...`) after the skipped-status
+    //      verb must itself mention <CMD> or skipped-verification status (rejects "`pnpm test:pr` was skipped and cache invalidation is questionable").
+    const ALLOWED_LEADING_WORDS = new Set([
+      "a", "all", "and", "check", "checks", "cmd", "command", "commands", "for", "of",
+      "plan", "planned", "required", "suite", "suites", "test", "tests", "the", "verification",
+    ]);
+    let normalizedIssue = f.issue;
+    for (const s of [...unexecutedRequired].sort((a, b) => b.command.length - a.command.length)) {
+      normalizedIssue = normalizedIssue.split(s.command).join(" CMD ");
+    }
+    const clauses = normalizedIssue
       .split(/[;\n]+|(?<=\S)\.\s+/)
       .map((c) => c.trim())
       .filter(Boolean);
     for (const clause of clauses) {
-      const clauseMentionsCmd = unexecutedRequired.some((s) => clause.includes(s.command));
-      const clauseMentionsSkip = EVIDENCE_ONLY_SKIP_RE.test(clause);
-      if (!clauseMentionsCmd && !clauseMentionsSkip) return false;
+      const skipMatch = EVIDENCE_ONLY_SKIP_RE.exec(clause);
+      if (!skipMatch) return false;
+      const beforeSkip = clause.slice(0, skipMatch.index);
+      const leadingWords = beforeSkip.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+      if (leadingWords.some((w) => !ALLOWED_LEADING_WORDS.has(w))) return false;
+      const afterSkip = clause.slice(skipMatch.index + skipMatch[0].length);
+      const trailingParts = afterSkip
+        .split(/,?\s+\b(?:but|while|however|although|also)\b\s+|,\s+\band\b\s+(?!(?:confirm|verify|ensure|CMD)\b)/i)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      for (let idx = 1; idx < trailingParts.length; idx++) {
+        const part = trailingParts[idx]!;
+        if (!/\bCMD\b/.test(part) && !EVIDENCE_ONLY_SKIP_RE.test(part)) return false;
+      }
+      // Also reject bare `and <unrelated clause>` immediately after the skip verb (e.g. "`CMD` was skipped and cache invalidation is questionable")
+      const bareAndMatch = /^\s*(?:,?\s*\band\b\s+)(.+)$/i.exec(afterSkip);
+      if (bareAndMatch && bareAndMatch[1]) {
+        const tail = bareAndMatch[1];
+        if (!/\bCMD\b/.test(tail) && !EVIDENCE_ONLY_SKIP_RE.test(tail)) return false;
+      }
     }
   }
   return true;
