@@ -165,7 +165,15 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
       const leadingWords = beforeSkip.toLowerCase().match(/[a-z0-9]+/g) ?? [];
       if (leadingWords.some((w) => !ALLOWED_LEADING_WORDS.has(w) && !/^ac\d+$/.test(w))) return false;
       const afterSkipRaw = clause.slice(skipMatch.index + skipMatch[0].length);
-      const afterSkip = afterSkipRaw.replace(/\([^()]*\)/g, " ").replace(/\s+/g, " ").trim();
+      const afterSkip = afterSkipRaw
+        .replace(/\(([^()]*)\)/g, (full, inner: string) => {
+          const trimmed = inner.trim();
+          if (/^(?:not\s+(?:run|executed)|user\s+chose\s+skip)$/i.test(trimmed)) return " ";
+          if (/^including\b/i.test(trimmed) && !FINITE_OR_DEFECT_PREDICATE_RE.test(trimmed)) return " ";
+          return full;
+        })
+        .replace(/\s+/g, " ")
+        .trim();
       if (AFTER_SKIP_SIMPLE_RE.test(afterSkip) || AFTER_SKIP_SO_RE.test(afterSkip)) {
         continue;
       }

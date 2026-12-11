@@ -1301,6 +1301,53 @@ describe("flow engine", () => {
         skippedCmds: [{ command: "pnpm test:pr" }],
       }),
     ).toBe(false);
+    // Parenthetical code findings MUST NOT be stripped away to downgrade fail to unverified
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "Parenthetical mixed blocker",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC2", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "Verification Commands",
+              issue: "`pnpm test:pr` was skipped (cache invalidation is questionable).",
+              suggestion: "Run `pnpm test:pr`.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr" }],
+      }),
+    ).toBe(false);
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "Parenthetical including-prefixed defect",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC2", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "Verification Commands",
+              issue: "`pnpm test:pr` was skipped, leaving AC2 (including cache invalidation is questionable) unverified.",
+              suggestion: "Run `pnpm test:pr`.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr" }],
+      }),
+    ).toBe(false);
     // Verbatim real five-ticket verification report finding MUST pause as verify_unverified
     expect(
       isEvidenceOnlyUnverifiedVerdict({
