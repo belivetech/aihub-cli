@@ -46,6 +46,73 @@ import {
 } from "./store.js";
 
 const MIN_REPAIR_REMAINING_MS = 15_000;
+const CLI_HEARTBEAT_INTERVAL_MS = 20_000;
+
+const EVIDENCE_ONLY_SKIP_RE =
+  /\b(skip(?:ped)?|not\s+(?:run|executed|verified)|unexecuted|unrun|unverified|omitted\s+verification|missing\s+verification\s+evidence)\b/i;
+
+const CODE_DEFECT_RE =
+  /\b(syntax\s+error|type\s+error|compilation\s+error|runtime\s+error|bug|defect|regression|broken|incorrect\s+implementation|wrong\s+behavior|does\s+not\s+implement|missing\s+implementation|failed\s+assertion|assertion\s+failed|exited\s+with\s+code|timed\s+out)\b/i;
+
+/**
+ * Extracts a concise single-line summary from verification command output (preferring
+ * test runner summary lines such as `Tests  42 passed` or `Test Files  3 passed`).
+ */
+export function summarizeVerificationOutput(output: string): string | null {
+  const lines = output
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (/^(Test Files|Tests|PASS|FAIL|✓|✔|Done in|Ran \d+ test)/i.test(line)) {
+      return line.length > 120 ? `${line.slice(0, 117)}...` : line;
+    }
+  }
+  const tail = lines[lines.length - 1]!;
+  return tail.length > 120 ? `${tail.slice(0, 117)}...` : tail;
+}
+
+/**
+ * Deterministically detects when a verifier verdict of `"fail"` is caused SOLELY by
+ * skipped/unrun required verification commands (zero executed command failures/timeouts,
+ * zero failed acceptance criteria, and zero blocker/major findings reporting a code defect).
+ *
+ * Returns `false` for mixed cases (skipped checks + a real reported code defect) so skipped
+ * checks can never mask an actual implementation defect.
+ */
+export function isEvidenceOnlyUnverifiedVerdict(params: {
+  verdict: VerifyVerdict;
+  failedCmdsCount: number;
+  skippedCmds: ReadonlyArray<{ command: string; reason?: string }>;
+}): boolean {
+  const { verdict, failedCmdsCount, skippedCmds } = params;
+  if (verdict.verdict !== "fail") return false;
+  if (failedCmdsCount > 0) return false;
+
+  const unexecutedRequired = skippedCmds.filter((s) => s.reason !== "overridden by --verify-cmd");
+  if (unexecutedRequired.length === 0) return false;
+
+  if (verdict.criteria.length === 0) return false;
+  const hasFailedCriterion = verdict.criteria.some((c) => c.status === "fail");
+  if (hasFailedCriterion) return false;
+  const hasUnverifiedCriterion = verdict.criteria.some((c) => c.status === "unverified");
+  if (!hasUnverifiedCriterion) return false;
+
+  const seriousFindings = verdict.findings.filter(
+    (f) => f.severity === "blocker" || f.severity === "major",
+  );
+  for (const f of seriousFindings) {
+    const combined = `${f.issue} ${f.suggestion ?? ""}`;
+    if (CODE_DEFECT_RE.test(combined)) return false;
+    const mentionsSkippedCmd = unexecutedRequired.some((s) => f.issue.includes(s.command));
+    const mentionsSkipWording = EVIDENCE_ONLY_SKIP_RE.test(f.issue);
+    if (!mentionsSkippedCmd && !mentionsSkipWording) return false;
+  }
+  return true;
+}
 
 export function extractVerificationCommands(planMarkdown: string): string[] {
   const lines = planMarkdown.split(/\r?\n/);
@@ -259,6 +326,7 @@ export interface FlowEngineDeps {
   codexSystemConfigOpts?: InspectCodexSystemConfigOptions;
   askUser: (prompt: string) => Promise<string>;
   log: (line: string) => void;
+  progress?: (line: string) => void;
   // Optional overrides for unit testing
   runApi?: typeof runApiAgent;
   runCli?: typeof runCliStage;
@@ -298,6 +366,17 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
   const checkpoint = (patch: Partial<FlowState>) => {
     Object.assign(state, patch, { updatedAt: new Date().toISOString() });
     writeRunState(runDir, state);
+  };
+
+  const emitProgress = (prefix: string, detail: string) => {
+    const writer = deps.progress ?? deps.log;
+    writer(`  [${prefix}] ${detail}`);
+  };
+
+  const formatElapsed = (ms: number): string => {
+    const secs = Math.max(0, Math.round(ms / 1000));
+    const mins = Math.floor(secs / 60);
+    return mins > 0 ? `${mins}m${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
   };
 
   const recordCost = (cost: StageCostRecord) => {
@@ -402,6 +481,14 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
     checkpoint({ pendingReadOnlyBaseline: beforeFp, pendingReadOnlyMutations: undefined });
 
     const binPath = deps.resolveCliBinary(params.role.backend);
+    const stageStartMs = Date.now();
+    const heartbeat = setInterval(() => {
+      emitProgress(
+        `${params.stageLabel} · ${formatElapsed(Date.now() - stageStartMs)}`,
+        `running ${params.role.backend} (${params.role.model})...`,
+      );
+    }, CLI_HEARTBEAT_INTERVAL_MS);
+    heartbeat.unref?.();
     let cliRes: RunReadOnlyCliStageResult;
     try {
       cliRes = await runReadOnlyCliFn({
@@ -424,6 +511,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
         timeoutMs: params.timeoutMs,
       });
     } catch (err) {
+      clearInterval(heartbeat);
       // Check workspace even if launch threw before/during execution
       try {
         const afterErr = captureFpFn(state.repoRoot);
@@ -437,6 +525,8 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
         // Keep retained baseline if post-error snapshot fails
       }
       throw err;
+    } finally {
+      clearInterval(heartbeat);
     }
 
     writeRunArtifact(runDir, params.logArtifactName, cliRes.output + "\n", [deps.apiKey]);
@@ -623,6 +713,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
             toolset,
             maxTurns: 20,
             budget: { maxUsd: state.maxUsd, spentUsd: state.totalEstimatedUsd },
+            onProgress: (detail) => emitProgress(`1/4 plan · r${round}`, detail),
           });
           recordCost(res.cost);
           writeRunArtifact(runDir, `plan-r${round}.md`, res.text + "\n", [deps.apiKey]);
@@ -706,6 +797,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
             budget: { maxUsd: state.maxUsd, spentUsd: state.totalEstimatedUsd },
             expectJson: true,
             validateJson: validateStrictReviewVerdictRaw,
+            onProgress: (detail) => emitProgress(`2/4 review · r${round}`, detail),
           });
           recordCost(res.cost);
           verdict = res.parsedJson!;
@@ -940,14 +1032,26 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
         const cmdResults: VerificationCommandResult[] = [];
         const skippedCmds: Array<{ command: string; reason?: string }> = [];
 
+        const logVerifyResult = (r: VerificationCommandResult) => {
+          const summary = summarizeVerificationOutput(r.output);
+          const suffix = summary ? ` · ${summary}` : "";
+          deps.log(
+            `  ${!r.timedOut && r.exitCode === 0 ? "✓" : "✗"} exit=${r.exitCode}${r.timedOut ? " (TIMED OUT)" : ""} (${(r.elapsedMs / 1000).toFixed(1)}s)${suffix}`,
+          );
+        };
+
         // Universal --verify-cmd rule: when user-supplied --verify-cmd is present, execute ONLY those
         // (even in --auto without --run-verify) and skip planner-written ## Verification Commands.
         if (effectiveUserVerifyCmds.length > 0) {
           for (const pc of plannedCmds) {
             skippedCmds.push({ command: pc, reason: "overridden by --verify-cmd" });
           }
-          for (const cmd of effectiveUserVerifyCmds) {
-            deps.log(`[4/4 verify · r${round}] running (--verify-cmd): ${cmd}`);
+          const total = effectiveUserVerifyCmds.length;
+          deps.log(`[4/4 verify · r${round}] Verification commands (${total} via --verify-cmd):`);
+          effectiveUserVerifyCmds.forEach((cmd, idx) => deps.log(`  [${idx + 1}/${total}] ${cmd}`));
+          for (let i = 0; i < total; i++) {
+            const cmd = effectiveUserVerifyCmds[i]!;
+            deps.log(`[4/4 verify · r${round}] [${i + 1}/${total}] running (--verify-cmd): ${cmd}`);
             const r = await execVerifyFn(cmd, {
               cwd: state.repoRoot,
               timeoutMs: deps.verifyTimeoutMs,
@@ -955,16 +1059,15 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
               extraSecrets: [deps.apiKey],
             });
             cmdResults.push(r);
-            deps.log(
-              `  ${!r.timedOut && r.exitCode === 0 ? "✓" : "✗"} exit=${r.exitCode}${r.timedOut ? " (TIMED OUT)" : ""} (${(r.elapsedMs / 1000).toFixed(1)}s)`,
-            );
+            logVerifyResult(r);
           }
         } else if (plannedCmds.length > 0) {
+          const total = plannedCmds.length;
           if (deps.auto) {
             if (!deps.runVerify) {
               for (const cmd of plannedCmds) skippedCmds.push({ command: cmd });
               deps.log(
-                `[4/4 verify · r${round}] skipped ${plannedCmds.length} plan verification command(s) (pass --verify-cmd or --run-verify to execute in --auto mode).`,
+                `[4/4 verify · r${round}] skipped ${total} plan verification command(s) (pass --verify-cmd or --run-verify to execute in --auto mode).`,
               );
             } else if (isCliPlanner) {
               // Defense-in-depth alongside preflight: refuse unattended execution of CLI-planner-written commands
@@ -973,8 +1076,11 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
                   "CLI planners may ingest untrusted external text; pass explicit --verify-cmd \"<cmd>\" or run interactively.",
               );
             } else {
-              for (const cmd of plannedCmds) {
-                deps.log(`[4/4 verify · r${round}] running: ${cmd}`);
+              deps.log(`[4/4 verify · r${round}] Verification commands (${total} total):`);
+              plannedCmds.forEach((cmd, idx) => deps.log(`  [${idx + 1}/${total}] ${cmd}`));
+              for (let i = 0; i < total; i++) {
+                const cmd = plannedCmds[i]!;
+                deps.log(`[4/4 verify · r${round}] [${i + 1}/${total}] running: ${cmd}`);
                 const r = await execVerifyFn(cmd, {
                   cwd: state.repoRoot,
                   timeoutMs: deps.verifyTimeoutMs,
@@ -982,18 +1088,19 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
                   extraSecrets: [deps.apiKey],
                 });
                 cmdResults.push(r);
-                deps.log(
-                  `  ${!r.timedOut && r.exitCode === 0 ? "✓" : "✗"} exit=${r.exitCode}${r.timedOut ? " (TIMED OUT)" : ""} (${(r.elapsedMs / 1000).toFixed(1)}s)`,
-                );
+                logVerifyResult(r);
               }
             }
           } else {
             let runAll = false;
             let skipRemaining = false;
+            deps.log(`[4/4 verify · r${round}] Verification commands (${total} total):`);
+            plannedCmds.forEach((cmd, idx) => deps.log(`  [${idx + 1}/${total}] ${cmd}`));
             if (isCliPlanner) {
               deps.log("[CLI planner may include untrusted external data — review each command]");
             }
-            for (const cmd of plannedCmds) {
+            for (let i = 0; i < total; i++) {
+              const cmd = plannedCmds[i]!;
               if (skipRemaining) {
                 skippedCmds.push({ command: cmd });
                 continue;
@@ -1001,8 +1108,8 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
               let shouldRun = runAll;
               if (!runAll) {
                 const promptText = isCliPlanner
-                  ? `Run verification command (CLI planner — [a]ll disabled)?\n  $ ${cmd}\n[y]es / [N]o / [s]kip remaining > `
-                  : `Run verification command?\n  $ ${cmd}\n[y]es / [N]o / [a]ll / [s]kip remaining > `;
+                  ? `Run verification command [${i + 1}/${total}] (CLI planner — [a]ll disabled)?\n  $ ${cmd}\n[y]es / [N]o / [s]kip remaining > `
+                  : `Run verification command [${i + 1}/${total}]?\n  $ ${cmd}\n[y]es / [N]o / [a]ll / [s]kip remaining > `;
                 const ans = (await deps.askUser(promptText)).trim().toLowerCase();
                 if (!isCliPlanner && ans === "a") {
                   runAll = true;
@@ -1024,9 +1131,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
                 extraSecrets: [deps.apiKey],
               });
               cmdResults.push(r);
-              deps.log(
-                `  ${!r.timedOut && r.exitCode === 0 ? "✓" : "✗"} exit=${r.exitCode}${r.timedOut ? " (TIMED OUT)" : ""} (${(r.elapsedMs / 1000).toFixed(1)}s)`,
-              );
+              logVerifyResult(r);
             }
           }
         }
@@ -1081,6 +1186,7 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
             budget: { maxUsd: state.maxUsd, spentUsd: state.totalEstimatedUsd },
             expectJson: true,
             validateJson: validateVerify,
+            onProgress: (detail) => emitProgress(`4/4 verify · r${round}`, detail),
           });
           recordCost(res.cost);
           verdict = res.parsedJson!;
@@ -1142,8 +1248,11 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
           }
         }
 
-        // Never write "pass" or log PASS when any criterion remains unverified (or when criteria is empty)
+        // Never write "pass" or log PASS when any criterion remains unverified (or when criteria is empty).
+        // Also deterministically pause as "unverified" (rather than re-entering implement) when the
+        // verifier returned "fail" solely due to skipped/unrun required verification commands.
         const unverifiedCriteria = verdict.criteria.filter((c) => c.status === "unverified");
+        let evidenceOnlyPause = false;
         if (verdict.verdict === "pass" && (unverifiedCriteria.length > 0 || verdict.criteria.length === 0)) {
           verdict.verdict = "unverified";
           if (!verdict.summary.toLowerCase().includes("unverified")) {
@@ -1151,6 +1260,18 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
               unverifiedCriteria.length > 0
                 ? `Paused: ${unverifiedCriteria.length} acceptance criterion/criteria remain unverified (${verdict.summary}).`
                 : `Paused: no acceptance criteria were verified (${verdict.summary}).`;
+          }
+        } else if (
+          isEvidenceOnlyUnverifiedVerdict({
+            verdict,
+            failedCmdsCount: failedCmds.length,
+            skippedCmds,
+          })
+        ) {
+          verdict.verdict = "unverified";
+          evidenceOnlyPause = true;
+          if (!verdict.summary.toLowerCase().includes("unverified")) {
+            verdict.summary = `Paused: required verification command(s) were skipped (${verdict.summary}).`;
           }
         }
 
@@ -1182,7 +1303,10 @@ export async function runFlowEngine(deps: FlowEngineDeps): Promise<FlowEngineRes
               `[4/4 verify · r${round}] Paused: no acceptance criteria were verified (cannot mark PASS).`,
             );
           }
-          checkpoint({ status: "paused", pauseReason: "verify_criteria_unverified" });
+          checkpoint({
+            status: "paused",
+            pauseReason: evidenceOnlyPause ? "verify_unverified" : "verify_criteria_unverified",
+          });
           deps.log(
             `Inspect ${path.join(runDir, `verify-r${round}.md`)} or re-run with verification enabled: aihub flow resume ${state.runId}`,
           );

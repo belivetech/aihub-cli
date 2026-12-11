@@ -1834,9 +1834,9 @@ export function prepareCodexReadOnlyHome(opts: {
   const headerLines = renderManagedCodexHeader(opts.target.apiOrigin).split("\n");
   const webSearchIdx = headerLines.findIndex((l) => l.startsWith("web_search ="));
   if (webSearchIdx >= 0) {
-    headerLines.splice(webSearchIdx + 1, 0, 'sandbox_mode = "read-only"');
+    headerLines.splice(webSearchIdx + 1, 0, 'sandbox_mode = "read-only"', 'approval_policy = "never"');
   } else {
-    headerLines.unshift('sandbox_mode = "read-only"');
+    headerLines.unshift('sandbox_mode = "read-only"', 'approval_policy = "never"');
   }
 
   const sections: string[] = [

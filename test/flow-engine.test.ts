@@ -6,8 +6,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resolveTargetEnv } from "../src/credentials.js";
 import { BudgetExceededError, type RunApiAgentOptions, type RunApiAgentResult } from "../src/flow/api-runner.js";
 import type { RunCliStageOptions, VerificationCommandResult } from "../src/flow/cli-runner.js";
-import { extractVerificationCommands, runFlowEngine } from "../src/flow/engine.js";
-import { captureGitBaseline, createFlowRun, readRunArtifact, readRunState } from "../src/flow/store.js";
+import {
+  extractVerificationCommands,
+  isEvidenceOnlyUnverifiedVerdict,
+  runFlowEngine,
+  summarizeVerificationOutput,
+} from "../src/flow/engine.js";
+import { captureGitBaseline, createFlowRun, readRunArtifact, readRunState, writeRunState } from "../src/flow/store.js";
 
 const tmpDirs: string[] = [];
 function mkTmp(prefix: string): string {
@@ -803,5 +808,313 @@ describe("flow engine", () => {
       expect(resumed.state.status).toBe("completed");
       expect(verifierCalls).toBe(1);
     }
+  });
+
+  it("pauses at verify (verify_unverified) on skipped-check-only fail, keeps mixed-case defect as fail, and preserves --verify-cmd override", async () => {
+    const aihubHome = mkTmp("flow-unverified-home-");
+    const repo = mkTmp("flow-unverified-repo-");
+    initGitRepo(repo);
+
+    const sixAcPlan = [
+      "## Scope",
+      "Fix 5 tickets",
+      "## Acceptance Criteria",
+      "- AC1: Voice audio routing",
+      "- AC2: Slack rename",
+      "- AC3: Minutes email",
+      "- AC4: Routine chat",
+      "- AC5: Slack blocks",
+      "- AC6: Full PR test suite passes and drops worker DBs",
+      "## Verification Commands",
+      "```bash",
+      "pnpm typecheck",
+      "pnpm test:pr",
+      "```",
+    ].join("\n");
+
+    const roles = {
+      planner: { backend: "agy" as const, model: "gemini-4-neon", effort: "medium" },
+      reviewer: { backend: "codex" as const, model: "openai/gpt-6.2-astra", effort: "medium" },
+      implementer: { backend: "codex" as const, model: "openai/gpt-6.2-sol", effort: "medium" },
+      verifier: { backend: "api" as const, model: "google/gemini-4-hydrogen", effort: "medium" },
+    };
+
+    const makeRun = (task: string, userVerifyCmds?: string[]) => {
+      const r = createFlowRun({
+        aihubHome,
+        repoRoot: repo,
+        task,
+        preset: "balanced",
+        roles,
+        baseline: captureGitBaseline(repo),
+        maxPlanRounds: 1,
+        maxVerifyRounds: 2,
+        maxUsd: 2.0,
+        userVerifyCmds,
+      });
+      fs.writeFileSync(path.join(r.runDir, "plan.md"), sixAcPlan);
+      r.state.stage = "verify";
+      r.state.verifyRound = 1;
+      writeRunState(r.runDir, r.state);
+      return r;
+    };
+
+    // Case 1: Reproduce exact 5-ticket verifier response (5/6 pass, AC6 unverified from skipped pnpm test:pr, model returns "fail")
+    const run1 = makeRun("Case 1: skipped-check evidence-only fail");
+    const logs1: string[] = [];
+    const prompts1: string[] = [];
+    let implCalls1 = 0;
+    const answers1 = ["y", "s"]; // run pnpm typecheck, skip pnpm test:pr
+    let ansIdx1 = 0;
+    const res1 = await runFlowEngine({
+      runDir: run1.runDir,
+      state: run1.state,
+      aihubHome,
+      target: resolveTargetEnv({}, {}),
+      apiKey: "sk-tokenhub-live-test",
+      catalogueModels: new Map(),
+      resolveCliBinary: () => "/usr/bin/true",
+      auto: false,
+      interactiveImpl: false,
+      runVerify: false,
+      verifyTimeoutMs: 5_000,
+      askUser: async (p) => {
+        prompts1.push(p);
+        return answers1[ansIdx1++] ?? "n";
+      },
+      log: (l) => logs1.push(l),
+      execVerifyCmd: async (cmd) => ({
+        command: cmd,
+        exitCode: 0,
+        timedOut: false,
+        truncated: false,
+        elapsedMs: 1200,
+        output: "Tests  42 passed (42)\n",
+      }),
+      runCli: async () => {
+        implCalls1++;
+        return { exitCode: 0, timedOut: false, output: "impl", elapsedMs: 5 };
+      },
+      runApi: async <T = unknown>(opts: RunApiAgentOptions<T>): Promise<RunApiAgentResult<T>> => {
+        const ver = {
+          verdict: "fail",
+          summary: "AC1-AC5 passed, but AC6 is unverified because pnpm test:pr was skipped.",
+          criteria: [
+            { criterion: "AC1: Voice audio routing", status: "pass", evidence: "ok" },
+            { criterion: "AC2: Slack rename", status: "pass", evidence: "ok" },
+            { criterion: "AC3: Minutes email", status: "pass", evidence: "ok" },
+            { criterion: "AC4: Routine chat", status: "pass", evidence: "ok" },
+            { criterion: "AC5: Slack blocks", status: "pass", evidence: "ok" },
+            { criterion: "AC6: Full PR test suite passes and drops worker DBs", status: "unverified", evidence: "pnpm test:pr was SKIPPED." },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "Verification Commands",
+              issue: "`pnpm test:pr` was skipped, leaving the full PR suite unexecuted.",
+              suggestion: "Run `pnpm test:pr` and confirm all pass.",
+            },
+          ],
+        };
+        return {
+          text: JSON.stringify(ver),
+          parsedJson: opts.validateJson!(ver),
+          toolCallsCount: 0,
+          cost: {
+            stage: opts.stage,
+            round: opts.round,
+            backend: "api",
+            model: opts.model,
+            promptTokens: 10,
+            completionTokens: 10,
+            cachedTokens: 0,
+            estimatedUsd: 0.001,
+            generationIds: ["req_v1"],
+            elapsedMs: 10,
+          },
+        };
+      },
+    });
+
+    expect(implCalls1).toBe(0);
+    expect(res1.exitCode).toBe(2);
+    expect(res1.state.status).toBe("paused");
+    expect(res1.state.stage).toBe("verify");
+    expect(res1.state.pauseReason).toBe("verify_unverified");
+    // Upfront command list + summary output + CLI-planner [a]ll boundary preserved
+    expect(logs1.some((l) => l.includes("Verification commands (2 total):"))).toBe(true);
+    expect(logs1.some((l) => l.includes("[1/2] pnpm typecheck"))).toBe(true);
+    expect(logs1.some((l) => l.includes("Tests  42 passed (42)"))).toBe(true);
+    expect(prompts1[0]).toContain("[1/2] (CLI planner — [a]ll disabled)");
+
+    // Case 2 (Mixed case): skipped check + reported code defect MUST stay "fail" and retry implement
+    const run2 = makeRun("Case 2: mixed skipped check + code defect");
+    let implCalls2 = 0;
+    let verifyCalls2 = 0;
+    const answers2 = ["y", "s"];
+    let ansIdx2 = 0;
+    const res2 = await runFlowEngine({
+      runDir: run2.runDir,
+      state: run2.state,
+      aihubHome,
+      target: resolveTargetEnv({}, {}),
+      apiKey: "sk-tokenhub-live-test",
+      catalogueModels: new Map(),
+      resolveCliBinary: () => "/usr/bin/true",
+      auto: false,
+      interactiveImpl: false,
+      runVerify: false,
+      verifyTimeoutMs: 5_000,
+      askUser: async () => answers2[ansIdx2++] ?? "y",
+      log: () => {},
+      execVerifyCmd: async (cmd) => ({
+        command: cmd,
+        exitCode: 0,
+        timedOut: false,
+        truncated: false,
+        elapsedMs: 10,
+        output: "ok",
+      }),
+      runCli: async () => {
+        implCalls2++;
+        return { exitCode: 0, timedOut: false, output: "impl fix", elapsedMs: 5 };
+      },
+      runApi: async <T = unknown>(opts: RunApiAgentOptions<T>): Promise<RunApiAgentResult<T>> => {
+        verifyCalls2++;
+        const ver =
+          verifyCalls2 === 1
+            ? {
+                verdict: "fail",
+                summary: "AC2 has a real bug and pnpm test:pr was skipped.",
+                criteria: [
+                  { criterion: "AC1: Voice audio routing", status: "pass", evidence: "ok" },
+                  { criterion: "AC2: Slack rename", status: "fail", evidence: "missing manifest export check" },
+                  { criterion: "AC3: Minutes email", status: "pass", evidence: "ok" },
+                  { criterion: "AC4: Routine chat", status: "pass", evidence: "ok" },
+                  { criterion: "AC5: Slack blocks", status: "pass", evidence: "ok" },
+                  { criterion: "AC6: Full PR test suite passes and drops worker DBs", status: "unverified", evidence: "skipped" },
+                ],
+                findings: [
+                  {
+                    id: "V1",
+                    severity: "blocker",
+                    location: "packages/channel-slack/src/personal.ts:40",
+                    issue: "renamePersonalApp does not verify apps.manifest.export.",
+                    suggestion: "Call apps.manifest.export and assert both names match.",
+                  },
+                ],
+              }
+            : {
+                verdict: "pass",
+                summary: "All fixed and verified",
+                criteria: [
+                  { criterion: "AC1: Voice audio routing", status: "pass", evidence: "ok" },
+                  { criterion: "AC2: Slack rename", status: "pass", evidence: "ok" },
+                  { criterion: "AC3: Minutes email", status: "pass", evidence: "ok" },
+                  { criterion: "AC4: Routine chat", status: "pass", evidence: "ok" },
+                  { criterion: "AC5: Slack blocks", status: "pass", evidence: "ok" },
+                  { criterion: "AC6: Full PR test suite passes and drops worker DBs", status: "pass", evidence: "ok" },
+                ],
+                findings: [],
+              };
+        return {
+          text: JSON.stringify(ver),
+          parsedJson: opts.validateJson!(ver),
+          toolCallsCount: 0,
+          cost: {
+            stage: opts.stage,
+            round: opts.round,
+            backend: "api",
+            model: opts.model,
+            promptTokens: 10,
+            completionTokens: 10,
+            cachedTokens: 0,
+            estimatedUsd: 0.001,
+            generationIds: [`req_v2_${verifyCalls2}`],
+            elapsedMs: 10,
+          },
+        };
+      },
+    });
+    expect(implCalls2).toBe(1);
+    expect(verifyCalls2).toBe(2);
+    expect(res2.exitCode).toBe(0);
+    expect(res2.state.status).toBe("completed");
+
+    // Case 3: --verify-cmd override supersedes plan commands and does not trigger verify_unverified
+    const run3 = makeRun("Case 3: --verify-cmd override", ["pnpm typecheck"]);
+    const res3 = await runFlowEngine({
+      runDir: run3.runDir,
+      state: run3.state,
+      aihubHome,
+      target: resolveTargetEnv({}, {}),
+      apiKey: "sk-tokenhub-live-test",
+      catalogueModels: new Map(),
+      resolveCliBinary: () => "/usr/bin/true",
+      auto: true,
+      interactiveImpl: false,
+      runVerify: false,
+      verifyTimeoutMs: 5_000,
+      userVerifyCmds: ["pnpm typecheck"],
+      askUser: async () => "q",
+      log: () => {},
+      execVerifyCmd: async (cmd) => ({
+        command: cmd,
+        exitCode: 0,
+        timedOut: false,
+        truncated: false,
+        elapsedMs: 5,
+        output: "ok",
+      }),
+      runCli: async () => ({ exitCode: 0, timedOut: false, output: "impl", elapsedMs: 5 }),
+      runApi: async <T = unknown>(opts: RunApiAgentOptions<T>): Promise<RunApiAgentResult<T>> => {
+        const ver = {
+          verdict: "pass",
+          summary: "All verified via --verify-cmd",
+          criteria: [
+            { criterion: "AC1: Voice audio routing", status: "pass", evidence: "ok" },
+            { criterion: "AC2: Slack rename", status: "pass", evidence: "ok" },
+            { criterion: "AC3: Minutes email", status: "pass", evidence: "ok" },
+            { criterion: "AC4: Routine chat", status: "pass", evidence: "ok" },
+            { criterion: "AC5: Slack blocks", status: "pass", evidence: "ok" },
+            { criterion: "AC6: Full PR test suite passes and drops worker DBs", status: "pass", evidence: "ok" },
+          ],
+          findings: [],
+        };
+        return {
+          text: JSON.stringify(ver),
+          parsedJson: opts.validateJson!(ver),
+          toolCallsCount: 0,
+          cost: {
+            stage: opts.stage,
+            round: opts.round,
+            backend: "api",
+            model: opts.model,
+            promptTokens: 10,
+            completionTokens: 10,
+            cachedTokens: 0,
+            estimatedUsd: 0.001,
+            generationIds: ["req_v3"],
+            elapsedMs: 10,
+          },
+        };
+      },
+    });
+    expect(res3.exitCode).toBe(0);
+    expect(res3.state.status).toBe("completed");
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "superseded only",
+          criteria: [{ criterion: "AC1", status: "unverified", evidence: "ok" }],
+          findings: [],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr", reason: "overridden by --verify-cmd" }],
+      }),
+    ).toBe(false);
+    expect(summarizeVerificationOutput("line 1\nTest Files  3 passed (3)\n")).toBe("Test Files  3 passed (3)");
   });
 });

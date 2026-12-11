@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
-import { resolveFlowRolesWithSources, runFlowCommand } from "../src/commands/flow.js";
+import { createManagedPrompt, resolveFlowRolesWithSources, runFlowCommand } from "../src/commands/flow.js";
 import { loadUserConfig, setUserConfigKey, unsetUserConfigKey } from "../src/config.js";
 import type { CatalogueModelInfo } from "../src/flow/api-runner.js";
 import { runFlowModelPicker } from "../src/flow/picker.js";
@@ -653,5 +654,37 @@ describe("aihub flow CLI command & preflight", () => {
     expect(swRes.roles.verifier).toEqual({ backend: "agy", model: "gemini-4-hydrogen-medium" });
     expect(loadUserConfig(aihubHome).flow?.planner).toBe("codex:openai/gpt-6.2-sol@medium");
     expect(loadUserConfig(aihubHome).flow?.verifier).toBe("agy:gemini-4-hydrogen-medium");
+  });
+
+  it("createManagedPrompt closes readline, resets raw mode, and pauses stdin after every prompt", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const rawModes: boolean[] = [];
+    let pauseCalls = 0;
+    const origPause = input.pause.bind(input);
+    (input as unknown as { isTTY: boolean; setRawMode: (v: boolean) => void }).isTTY = true;
+    (input as unknown as { setRawMode: (v: boolean) => void }).setRawMode = (v: boolean) => {
+      rawModes.push(v);
+    };
+    input.pause = () => {
+      pauseCalls++;
+      return origPause();
+    };
+
+    const ask = createManagedPrompt(input, output);
+
+    const p1 = ask("Next: [a] / [i] / [q] > ");
+    input.write("i\n");
+    expect(await p1).toBe("i");
+    expect(rawModes).toEqual([false]);
+    expect(pauseCalls).toBeGreaterThanOrEqual(1);
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.listenerCount("keypress")).toBe(0);
+
+    const p2 = ask("Proceed to verification? > ");
+    input.write("v\n");
+    expect(await p2).toBe("v");
+    expect(rawModes).toEqual([false, false]);
+    expect(input.listenerCount("data")).toBe(0);
   });
 });
