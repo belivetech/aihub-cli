@@ -52,7 +52,9 @@ const EVIDENCE_ONLY_SKIP_RE =
   /\b(?:was\s+skipped|were\s+skipped|not\s+(?:run|executed|verified)|unexecuted|unrun|skipped\s*\(not\s+executed\))\b/i;
 
 const CODE_DEFECT_RE =
-  /\b(?:syntax\s+error|type\s+error|compilation\s+error|runtime\s+error|bug|defect|regression|broken|incorrect|wrong|invalid|bypass(?:es|ed)?|leak(?:s|ed|ing)?|crash(?:es|ed)?|race\s+condition|unsafe|mismatch|stale|skips\s+\w+|omits?\s+\w+|fails?\s+to|does\s+not|doesn't|do\s+not|cannot|can't|unable\s+to|instead\s+of|without\s+\w+|missing\s+(?:check|validation|guard|handling|implementation|error)|assertion\s+failed|exited\s+with\s+code|timed\s+out)\b/i;
+  /\b(?:syntax\s+error|type\s+error|compilation\s+error|runtime\s+error|bug|defect|regression|broken|incorrect|wrong|invalid|bypass(?:es|ed)?|leak(?:s|ed|ing)?|crash(?:es|ed)?|race\s+condition|unsafe|mismatch|stale|skips\s+\w+|omits?\s+\w+|fails?\s+to|does\s+not|doesn't|do\s+not|cannot|can't|unable\s+to|instead\s+of|without\s+\w+|missing\s+(?:check|validation|guard|handling|implementation|error)|assertion\s+failed|exited\s+with\s+code|timed\s+out|needs?\s+(?:fix|fixing|change|update|validation|guard|handling)|fix\s+the\s+code|update\s+the\s+code|implement|refactor|enforce|has\s+an?\s+(?:bug|issue|defect|problem|flaw))\b/i;
+
+const GENERIC_VERIFY_LOCATION_RE = /^(?:verification(?:\s+commands)?|tests?|ac\d+(?:\s*[-–]\s*ac\d+)?)$/i;
 
 /**
  * Extracts a concise single-line summary from verification command output (preferring
@@ -105,12 +107,34 @@ export function isEvidenceOnlyUnverifiedVerdict(params: {
     (f) => f.severity === "blocker" || f.severity === "major",
   );
   for (const f of seriousFindings) {
-    const combined = `${f.issue} ${f.suggestion ?? ""}`;
-    if (CODE_DEFECT_RE.test(combined)) return false;
-    // Require BOTH an explicit reference to an actually skipped required command AND explicit skipped-verification wording
+    // 1. Location must be generic verification/tests/AC or a file explicitly named in a skipped command
+    const locBase = (f.location ?? "").trim().replace(/:\d+(?::\d+)?$/, "").trim();
+    const locAllowed =
+      locBase === "" ||
+      GENERIC_VERIFY_LOCATION_RE.test(locBase) ||
+      unexecutedRequired.some((s) => s.command.includes(locBase));
+    if (!locAllowed) return false;
+
+    // 2. Strip backticked skipped commands before checking for defect / code-fix wording
+    const stripBackticks = (s: string) => s.replace(/`[^`]+`/g, " ");
+    const combinedStripped = `${stripBackticks(f.issue)} ${stripBackticks(f.suggestion ?? "")}`;
+    if (CODE_DEFECT_RE.test(combinedStripped)) return false;
+
+    // 3. Require explicit reference to an actually skipped required command AND explicit skipped-verification wording
     const mentionsSkippedCmd = unexecutedRequired.some((s) => f.issue.includes(s.command));
     const mentionsSkipWording = EVIDENCE_ONLY_SKIP_RE.test(f.issue);
     if (!mentionsSkippedCmd || !mentionsSkipWording) return false;
+
+    // 4. Every semicolon/sentence clause in issue must be about skipped verification (prevents mixed clauses like "Auth needs work; pnpm test:pr was skipped")
+    const clauses = f.issue
+      .split(/[;\n]+|(?<=\S)\.\s+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    for (const clause of clauses) {
+      const clauseMentionsCmd = unexecutedRequired.some((s) => clause.includes(s.command));
+      const clauseMentionsSkip = EVIDENCE_ONLY_SKIP_RE.test(clause);
+      if (!clauseMentionsCmd && !clauseMentionsSkip) return false;
+    }
   }
   return true;
 }

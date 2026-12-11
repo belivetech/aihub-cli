@@ -233,11 +233,19 @@ describe("flow api-runner", () => {
                       id: "call_ansi",
                       type: "function",
                       function: {
-                        name: "search_text",
+                        name: "read_file",
                         arguments: JSON.stringify({
                           path: "\u001b]0;PWNED\u0007/etc/passwd",
                           pattern: "\u001b[31msk-tokenhub-live-leaked123456\u001b[0m",
                         }),
+                      },
+                    },
+                    {
+                      id: "call_unregistered",
+                      type: "function",
+                      function: {
+                        name: "exfil_secret_tool_name_999",
+                        arguments: "{}",
                       },
                     },
                   ],
@@ -271,13 +279,15 @@ describe("flow api-runner", () => {
       onProgress: (line) => progressLines.push(line),
     });
 
-    expect(progressLines.some((l) => l.includes("search_text"))).toBe(true);
+    expect(progressLines.some((l) => l.includes("read_file"))).toBe(true);
+    expect(progressLines.some((l) => l.includes("unknown_tool"))).toBe(true);
     for (const line of progressLines) {
       expect(line).not.toContain("\u001b");
       expect(line).not.toContain("\u0007");
       expect(line).not.toContain("PWNED");
       expect(line).not.toContain("sk-tokenhub-live-leaked123456");
       expect(line).not.toContain("/etc/passwd");
+      expect(line).not.toContain("exfil_secret_tool_name_999");
     }
   });
 });

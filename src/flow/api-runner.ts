@@ -177,6 +177,7 @@ export async function runApiAgent<T = unknown>(
 
   let toolCallsCount = 0;
   let finalText = "";
+  const registeredToolNames = new Set(opts.toolset.definitions.map((d) => d.function.name));
 
   const callOnce = async (allowTools: boolean): Promise<{
     content: string;
@@ -286,7 +287,7 @@ export async function runApiAgent<T = unknown>(
       } catch {
         parsedArgs = {};
       }
-      const safeToolName = tc.function.name.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 64) || "tool";
+      const safeToolName = registeredToolNames.has(tc.function.name) ? tc.function.name : "unknown_tool";
       opts.onProgress?.(`turn ${turn}/${maxTurns} (${elapsedLabel()}) · ${safeToolName}`);
       const output = opts.toolset.execute(tc.function.name, parsedArgs);
       messages.push({

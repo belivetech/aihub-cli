@@ -1162,6 +1162,29 @@ describe("flow engine", () => {
         skippedCmds: [{ command: "pnpm test:pr" }],
       }),
     ).toBe(false);
+    expect(
+      isEvidenceOnlyUnverifiedVerdict({
+        verdict: {
+          verdict: "fail",
+          summary: "Mixed blocker with generic location",
+          criteria: [
+            { criterion: "AC1", status: "pass", evidence: "ok" },
+            { criterion: "AC2", status: "unverified", evidence: "skipped" },
+          ],
+          findings: [
+            {
+              id: "V1",
+              severity: "blocker",
+              location: "Verification Commands",
+              issue: "Session token rotation needs work; pnpm test:pr was skipped.",
+              suggestion: "Rotate session tokens and run pnpm test:pr.",
+            },
+          ],
+        },
+        failedCmdsCount: 0,
+        skippedCmds: [{ command: "pnpm test:pr" }],
+      }),
+    ).toBe(false);
     expect(summarizeVerificationOutput("line 1\nTest Files  3 passed (3)\n")).toBe("Test Files  3 passed (3)");
   });
 });
