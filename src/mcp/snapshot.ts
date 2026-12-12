@@ -70,6 +70,44 @@ export function isWithinWorkspaceRoot(realRoot: string, candidateRealPath: strin
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+/**
+ * Resolves a caller-supplied subdirectory or nested Git worktree strictly confined
+ * inside a startup-pinned `--root` directory. Rejects `..` traversal, symlink escapes,
+ * and subdirectories whose enclosing Git repository root lies above `allowedRoot`.
+ */
+export async function resolveWorkspaceUnderRoot(
+  allowedRoot: string,
+  rawCwd?: string,
+  baseRef?: string,
+): Promise<PinnedWorkspace> {
+  const realAllowedRoot = fs.realpathSync(allowedRoot);
+  const candidateInput = rawCwd !== undefined ? rawCwd.trim() : "";
+  const candidatePath = candidateInput
+    ? path.resolve(realAllowedRoot, candidateInput)
+    : realAllowedRoot;
+
+  let realCandidate: string;
+  try {
+    realCandidate = fs.realpathSync(candidatePath);
+  } catch {
+    throw new Error(`Invalid cwd "${rawCwd}": directory does not exist inside allowed --root.`);
+  }
+  if (!fs.statSync(realCandidate).isDirectory()) {
+    throw new Error(`Invalid cwd "${rawCwd}": path must be a directory.`);
+  }
+  if (!isWithinWorkspaceRoot(realAllowedRoot, realCandidate)) {
+    throw new Error(`Invalid cwd "${rawCwd}": path escapes allowed --root (${realAllowedRoot}).`);
+  }
+
+  const resolved = await resolvePinnedWorkspace(realCandidate, baseRef);
+  if (!isWithinWorkspaceRoot(realAllowedRoot, resolved.root)) {
+    throw new Error(
+      `Invalid cwd "${rawCwd}": resolved Git repository root escapes allowed --root (${realAllowedRoot}).`,
+    );
+  }
+  return resolved;
+}
+
 function validateBaseRefArg(baseRef: string): void {
   if (!baseRef || baseRef.startsWith("-") || /[\0\r\n\s]/.test(baseRef)) {
     throw new Error(`Invalid --base-ref "${baseRef}": must be a valid Git ref and cannot start with '-'.`);

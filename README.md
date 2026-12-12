@@ -148,7 +148,7 @@ You can change any role in three ways (precedence per role: **CLI flag > saved `
 Stay inside your native coding CLI (`aihub codex`, `aihub claude`, or `aihub agy`) with all of your existing skills and MCP servers (Jira, Slack, GitHub), and call a second model through BeLive AI Hub for independent plan review and diff verification:
 
 ```bash
-aihub mcp --cwd /path/to/clean/worktree [--base-ref origin/main] [--max-usd 3.00] [--max-turns 12] [--timeout-s 300] [--max-concurrent 1]
+aihub mcp [--cwd /path/to/worktree | --root /path/to/workspace] [--base-ref origin/main] [--max-usd 3.00] [--max-turns 12] [--timeout-s 300] [--max-concurrent 1]
 ```
 
 ### Exposed tools (strictly read-only)
@@ -173,7 +173,8 @@ env_vars = ["BELIVE_TOKENHUB_API_KEY", "AIHUB_HOME"]
 tool_timeout_sec = 330
 ```
 
-  - *Worktree & base-ref note:* Omit `--cwd` when launching `aihub codex` from inside the target worktree (`cd <repo>/.wt-<task> && aihub codex`) so `aihub mcp` pins that worktree automatically. Pass `--cwd <path>` only if you launch from a parent directory, and pass `--base-ref origin/main` (or `origin/develop`) when comparing against a specific branch rather than `HEAD`.
+  - *Worktree & base-ref note:* Omit `--cwd` when launching `aihub codex` from inside the target worktree (`cd <repo>/.wt-<task> && aihub codex`) so `aihub mcp` pins that worktree automatically. If you launch from a parent multi-repo workspace and let Codex create nested worktrees dynamically, pass `args = ["mcp", "--root", "/path/to/workspace"]` so callers can pass per-call `cwd` and `base_ref` strictly confined inside that workspace root (symlinks and `..` escapes are rejected fail-closed).
+  - *Persistent permissions & multi-batch cost hygiene:* TUI permission toggles apply only to the current Codex session; to persist defaults across `aihub codex` launches, set `approval_policy` and `sandbox_mode` at the top of `~/.aihub/codex/prod/config.toml`. For multi-batch work, start a fresh session or run `/compact` between batches so cached input prefix reads stay small.
   - Because `aihub codex` isolates `CODEX_HOME` from `~/.codex`, register external MCP servers you want inside Codex sessions (such as Jira/Atlassian or Slack) using `CODEX_HOME=~/.aihub/codex/prod codex mcp add ...`, or copy existing `[mcp_servers.<name>]` blocks from `~/.codex/config.toml` into `~/.aihub/codex/prod/config.toml`. HTTP/OAuth connectors work out of the box once registered; any stdio connector that reads shell tokens (such as `SLACK_BOT_TOKEN`) must list those variable names in `env_vars = [...]` because Codex's stdio launcher strips non-allowlisted environment variables.
 
 - **Claude Code (`aihub claude`):** Add to `.mcp.json` or `~/.claude.json` (export `MCP_TOOL_TIMEOUT=330000` so long Astra/Gemini reviews do not time out):
@@ -193,7 +194,7 @@ tool_timeout_sec = 330
 
 ### Security boundaries & data disclosure
 
-- **Pinned worktree & merge-base:** `--cwd` and `--base-ref` (`git merge-base <base-ref> HEAD`, or `HEAD` if omitted) are resolved once at startup. Tool schemas forbid `cwd` and `base_ref` arguments so callers cannot redirect the server mid-session.
+- **Pinned worktree or confined `--root`:** By default, `--cwd` and `--base-ref` (`git merge-base <base-ref> HEAD`, or `HEAD` if omitted) are resolved once at startup and tool schemas forbid `cwd` and `base_ref` arguments. When `--root <dir>` is explicitly enabled, per-call `cwd` and `base_ref` are permitted only for directories and Git repositories whose resolved real paths stay strictly inside `<dir>` (rejecting `..` traversal, symlink escapes, and enclosing Git roots above `<dir>`).
 - **Strictly read-only & fail-closed diff filtering:** Exposes only read-only repo tools (zero shell execution, zero file writes). Both the initial comparison diff and follow-up `git_diff` tool results use NUL-delimited Git path metadata (`git diff -z --name-status`) to enforce the sensitive-file denylist on plain, renamed, and Git-quoted paths, withholding any unresolvable section fail-closed. Untracked symlinks hash only their path and `readlink` target without following.
 - **Whole-request limits & cancellation:** One deadline (`--timeout-s`, default `300s`) and `AbortSignal` covers snapshot hashing, async Git subprocesses, and HTTP inference; MCP `notifications/cancelled` aborts immediately. `--max-usd` (default `$3.00`) is an **estimated** pre-turn spend cap (models without catalogue pricing report `pricing_known: false` and estimate `$0`); JSON repair counts against `--max-turns` (default `12`).
 - **Data disclosure:** Selected repository files, Jira/plan excerpts, and verification command outputs read by or passed to `aihub mcp` are sent to BeLive AI Hub for inference after secret redaction (`scrubFlowOutput`) and sensitive-file denylist filtering.

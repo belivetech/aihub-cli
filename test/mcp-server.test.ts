@@ -12,8 +12,9 @@ import {
   buildFilteredComparisonDiff,
   captureDiffSnapshot,
   resolvePinnedWorkspace,
+  resolveWorkspaceUnderRoot,
 } from "../src/mcp/snapshot.js";
-import { executeMcpTool, type McpRuntimeContext } from "../src/mcp/tools.js";
+import { executeMcpTool, getMcpToolDefinitions, type McpRuntimeContext } from "../src/mcp/tools.js";
 
 const tmpDirs: string[] = [];
 const servers: http.Server[] = [];
@@ -643,5 +644,71 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
     const custom = parseMcpArgs(["--max-usd", "1.50", "--base-ref", "origin/develop"]);
     expect(custom.maxUsd).toBe(1.5);
     expect(custom.baseRef).toBe("origin/develop");
+
+    const rooted = parseMcpArgs(["--root", "/tmp/ws"]);
+    expect(rooted.root).toBe("/tmp/ws");
+    expect(() => parseMcpArgs(["--cwd", "/tmp/a", "--root", "/tmp/b"])).toThrow(/Cannot combine --cwd and --root/);
+  });
+
+  it("supports --root subtree confinement for nested worktrees while blocking escapes and preserving strict pinned mode", async () => {
+    const pinnedDefs = getMcpToolDefinitions(false);
+    expect((pinnedDefs[0]?.inputSchema as { properties?: Record<string, unknown> }).properties?.cwd).toBeUndefined();
+    const rootedDefs = getMcpToolDefinitions(true);
+    expect((rootedDefs[0]?.inputSchema as { properties?: Record<string, unknown> }).properties?.cwd).toBeDefined();
+    expect((rootedDefs[0]?.inputSchema as { properties?: Record<string, unknown> }).properties?.base_ref).toBeDefined();
+
+    // Workspace root with a nested Git repo inside it + an external directory outside it
+    const workspaceRoot = mkTmp("aihub-mcp-root-");
+    const outsideDir = mkTmp("aihub-mcp-outside-");
+    const nestedRepo = path.join(workspaceRoot, "sub-repo");
+    fs.mkdirSync(nestedRepo, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: nestedRepo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: nestedRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: nestedRepo });
+    fs.writeFileSync(path.join(nestedRepo, "app.ts"), "export const v = 1;\n");
+    execFileSync("git", ["add", "app.ts"], { cwd: nestedRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: nestedRepo });
+    fs.writeFileSync(path.join(nestedRepo, "app.ts"), "export const v = 2;\n");
+
+    // Symlink inside workspaceRoot pointing outside
+    const escapeLink = path.join(workspaceRoot, "escape-link");
+    fs.symlinkSync(outsideDir, escapeLink);
+
+    // 1. resolveWorkspaceUnderRoot succeeds for relative & absolute nested repo paths
+    const resolvedRel = await resolveWorkspaceUnderRoot(workspaceRoot, "sub-repo");
+    expect(resolvedRel.isGitRepo).toBe(true);
+    expect(resolvedRel.root).toBe(fs.realpathSync(nestedRepo));
+
+    // 2. Rejects '..' traversal and symlink escapes outside --root
+    await expect(resolveWorkspaceUnderRoot(workspaceRoot, "../")).rejects.toThrow(/escapes allowed --root/);
+    await expect(resolveWorkspaceUnderRoot(workspaceRoot, outsideDir)).rejects.toThrow(/escapes allowed --root/);
+    await expect(resolveWorkspaceUnderRoot(workspaceRoot, "escape-link")).rejects.toThrow(/escapes allowed --root/);
+
+    // 3. Rejects a subdirectory whose enclosing Git repo root escapes above --root
+    const innerSubdir = path.join(nestedRepo, "packages", "sub");
+    fs.mkdirSync(innerSubdir, { recursive: true });
+    await expect(resolveWorkspaceUnderRoot(path.join(nestedRepo, "packages"), "sub")).rejects.toThrow(
+      /resolved Git repository root escapes allowed --root/,
+    );
+
+    // 4. executeMcpTool honors cwd in --root mode and rejects cwd in default pinned mode
+    const rootWorkspace = await resolvePinnedWorkspace(workspaceRoot);
+    const rootedCtx: McpRuntimeContext = {
+      workspace: rootWorkspace,
+      allowedRoot: fs.realpathSync(workspaceRoot),
+      apiOrigin: "http://127.0.0.1:1",
+      apiKey: "sk-test",
+      maxUsd: 3.0,
+      maxTurns: 4,
+      timeoutMs: 10_000,
+    };
+    const snap = await executeMcpTool(rootedCtx, "aihub_diff_snapshot", { cwd: "sub-repo" });
+    expect(snap.has_changes).toBe(true);
+    expect(snap.unstaged_files).toContain("app.ts");
+
+    const pinnedCtx: McpRuntimeContext = { ...rootedCtx, allowedRoot: undefined };
+    await expect(executeMcpTool(pinnedCtx, "aihub_diff_snapshot", { cwd: "sub-repo" })).rejects.toThrow(
+      /not allowed: workspace and comparison base are pinned/,
+    );
   });
 });

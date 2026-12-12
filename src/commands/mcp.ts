@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { resolveApiKey, resolveTargetEnv, type TargetEnv } from "../credentials.js";
 import { AihubMcpServer } from "../mcp/server.js";
@@ -20,7 +21,7 @@ export interface McpCommandDeps {
 const MCP_HELP_TEXT = `aihub mcp — Zero-dep read-only MCP stdio server for second-model plan review & diff verification
 
 Usage:
-  aihub mcp [--cwd <dir>] [--base-ref <ref>] [--max-usd <n>] [--max-turns <n>] [--timeout-s <n>] [--max-concurrent <n>] [--base-url <origin>]
+  aihub mcp [--cwd <dir> | --root <dir>] [--base-ref <ref>] [--max-usd <n>] [--max-turns <n>] [--timeout-s <n>] [--max-concurrent <n>] [--base-url <origin>]
 
 Tools exposed (strictly read-only; workspace & comparison base pinned at startup):
   aihub_diff_snapshot   Non-billable local snapshot returning diff_sha256 and changed file lists
@@ -29,6 +30,7 @@ Tools exposed (strictly read-only; workspace & comparison base pinned at startup
 
 Options:
   --cwd <dir>            Worktree directory to pin at startup (default: current directory)
+  --root <dir>           Workspace root allowing per-call cwd/base_ref strictly inside <dir> (mutually exclusive with --cwd)
   --base-ref <ref>       Optional Git ref (e.g. origin/main); pins git merge-base <ref> HEAD
   --max-usd <n>          Estimated pre-turn spend cap in USD per call (default: 3.00)
   --max-turns <n>        Maximum API turns per call including repair (default: 12)
@@ -44,6 +46,7 @@ Data disclosure:
 interface ParsedMcpArgs {
   help: boolean;
   cwd?: string;
+  root?: string;
   baseRef?: string;
   maxUsd: number;
   maxTurns: number;
@@ -74,10 +77,20 @@ export function parseMcpArgs(args: readonly string[]): ParsedMcpArgs {
     const a = args[i]!;
     if (a === "-h" || a === "--help") {
       parsed.help = true;
-      return parsed;
+      if (parsed.cwd !== undefined && parsed.root !== undefined) {
+    throw new Error(
+      "Cannot combine --cwd and --root: use --cwd to pin one worktree or --root to allow nested worktrees under a workspace root.",
+    );
+  }
+
+  return parsed;
     }
     if (a === "--cwd" || a.startsWith("--cwd=")) {
       [parsed.cwd, i] = takeFlag(args, i, "--cwd");
+      continue;
+    }
+    if (a === "--root" || a.startsWith("--root=")) {
+      [parsed.root, i] = takeFlag(args, i, "--root");
       continue;
     }
     if (a === "--base-ref" || a.startsWith("--base-ref=")) {
@@ -125,6 +138,12 @@ export function parseMcpArgs(args: readonly string[]): ParsedMcpArgs {
     throw new Error(`Unknown flag "${a}" for 'aihub mcp'. Run 'aihub mcp --help' for usage.`);
   }
 
+  if (parsed.cwd !== undefined && parsed.root !== undefined) {
+    throw new Error(
+      "Cannot combine --cwd and --root: use --cwd to pin one worktree or --root to allow nested worktrees under a workspace root.",
+    );
+  }
+
   return parsed;
 }
 
@@ -169,9 +188,19 @@ export async function runMcpCommand(
     return 1;
   }
 
+  let allowedRoot: string | undefined;
   let workspace;
   try {
-    workspace = await resolvePinnedWorkspace(parsed.cwd ?? deps.cwd, parsed.baseRef);
+    if (parsed.root !== undefined) {
+      const realRoot = fs.realpathSync(parsed.root);
+      if (!fs.statSync(realRoot).isDirectory()) {
+        throw new Error(`Invalid --root "${parsed.root}": path must be a directory.`);
+      }
+      allowedRoot = realRoot;
+      workspace = await resolvePinnedWorkspace(realRoot, parsed.baseRef);
+    } else {
+      workspace = await resolvePinnedWorkspace(parsed.cwd ?? deps.cwd, parsed.baseRef);
+    }
   } catch (err) {
     deps.writeStderr(`error: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
@@ -186,6 +215,7 @@ export async function runMcpCommand(
     maxConcurrent: parsed.maxConcurrent,
     ctx: {
       workspace,
+      ...(allowedRoot ? { allowedRoot, defaultBaseRef: parsed.baseRef } : {}),
       apiOrigin: target.apiOrigin,
       apiKey: resolvedKey.key,
       maxUsd: parsed.maxUsd,

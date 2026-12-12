@@ -2,6 +2,7 @@ import type { Readable, Writable } from "node:stream";
 import { scrubFlowOutput } from "../flow/spec.js";
 import {
   executeMcpTool,
+  getMcpToolDefinitions,
   MCP_TOOL_DEFINITIONS,
   type McpRuntimeContext,
 } from "./tools.js";
@@ -213,7 +214,7 @@ export class AihubMcpServer {
 
       case "tools/list": {
         this.writeResult(id, {
-          tools: MCP_TOOL_DEFINITIONS,
+          tools: getMcpToolDefinitions(Boolean(this.ctx.allowedRoot)),
         });
         return;
       }
