@@ -84,7 +84,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       properties: {
         model: {
           type: "string",
-          description: "Canonical AI Hub model ID with optional @effort suffix (e.g. openai/gpt-6.2-astra@medium).",
+          description: "Canonical AI Hub model ID with optional @effort suffix (e.g. openai/gpt-6.3-astra@medium).",
         },
         task: { type: "string", description: "Task description or ticket summary." },
         plan_md: { type: "string", description: "Implementation plan in Markdown." },

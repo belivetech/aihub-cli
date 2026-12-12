@@ -285,18 +285,18 @@ export const BUILTIN_PRESETS: Record<FlowPresetName, FlowPreset> = {
   balanced: {
     name: "balanced",
     description:
-      "Medium-effort stack: Claude Opus plans, GPT-6.2 Sol reviews, installed aihub CLI builds (medium / config.jsonc), Gemini 4 Hydrogen verifies",
+      "Medium-effort stack: Claude Opus plans, GPT-6.3 Astra reviews, installed aihub CLI builds (medium / config.jsonc), Gemini 4 Hydrogen verifies",
     planner: { backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" },
-    reviewer: { backend: "api", model: "openai/gpt-6.2-sol", effort: "medium" },
+    reviewer: { backend: "api", model: "openai/gpt-6.3-astra", effort: "medium" },
     implementer: { backend: "auto" },
     verifier: { backend: "api", model: "google/gemini-4-hydrogen", effort: "medium" },
   },
   thorough: {
     name: "thorough",
     description:
-      "High-rigor stack: Claude Opus @high plans, GPT-6 Astra @high reviews, aihub CLI @high builds, Claude Fable @high verifies",
+      "High-rigor stack: Claude Opus @high plans, GPT-6.3 Astra @high reviews, aihub CLI @high builds, Claude Fable @high verifies",
     planner: { backend: "api", model: "anthropic/claude-opus-5-5", effort: "high" },
-    reviewer: { backend: "api", model: "openai/gpt-6-astra", effort: "high" },
+    reviewer: { backend: "api", model: "openai/gpt-6.3-astra", effort: "high" },
     implementer: { backend: "auto", effort: "high" },
     verifier: { backend: "api", model: "anthropic/claude-fable-5-2", effort: "high" },
   },

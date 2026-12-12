@@ -89,7 +89,7 @@ Examples:
   aihub flow presets
   aihub flow models
   aihub flow "Add rate limiting to POST /v1/export"
-  aihub flow "Implement TOK-456" --planner codex:openai/gpt-6.2-sol@medium --ro-mcp atlassian:getJiraIssue --verify-cmd "npm test" --auto
+  aihub flow "Implement TOK-456" --planner codex:openai/gpt-6.3-astra@medium --ro-mcp atlassian:getJiraIssue --verify-cmd "npm test" --auto
   aihub flow "Refactor auth middleware" --preset thorough --max-usd 5
   aihub flow "Fix pagination" --pick
   aihub config set flow.verifier api:google/gemini-4-hydrogen@medium
@@ -622,7 +622,7 @@ function validateRoleCatalogueModel(
     if (!info.supportsTools) {
       throw new Error(
         `Preflight failed: ${roleName} model "${role.model}" does not declare tool calling ("tools" in supported_parameters), which the built-in api backend requires. ` +
-          "Choose a tool-capable model (for example anthropic/claude-opus-5-5, openai/gpt-6.2-sol, google/gemini-4-hydrogen, google/gemini-4-argon, deepseek/deepseek-v4-pro, qwen/qwen3.8-max, or z-ai/glm-5.4).",
+          "Choose a tool-capable model (for example anthropic/claude-opus-5-5, openai/gpt-6.3-astra, openai/gpt-6.2-sol, google/gemini-4-hydrogen, google/gemini-4-argon, deepseek/deepseek-v4-pro, qwen/qwen3.8-max, or z-ai/glm-5.4).",
       );
     }
     return;
