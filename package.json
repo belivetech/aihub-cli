@@ -1,6 +1,6 @@
 {
   "name": "belive-aihub",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "BeLive AI Hub launcher and setup CLI for Claude Code, Codex CLI, DeepSeek Harness, OpenCode, and Antigravity CLI",
   "type": "module",
   "bin": {

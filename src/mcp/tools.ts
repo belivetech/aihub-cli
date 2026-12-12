@@ -16,6 +16,7 @@ import {
 import {
   buildFilteredComparisonDiff,
   captureDiffSnapshot,
+  resolveWorkspaceUnderRoot,
   type PinnedWorkspace,
 } from "./snapshot.js";
 
@@ -35,6 +36,9 @@ export interface McpToolDefinition {
 
 export interface McpRuntimeContext {
   workspace: PinnedWorkspace;
+  /** When set (`aihub mcp --root <dir>`), callers may pass `cwd` and `base_ref` strictly confined inside this directory. */
+  allowedRoot?: string;
+  defaultBaseRef?: string;
   apiOrigin: string;
   apiKey: string;
   maxUsd: number;
@@ -152,16 +156,79 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   },
 ];
 
-function assertNoForbiddenKeys(args: Record<string, unknown>, allowed: readonly string[]): void {
+const SUBTREE_WORKTREE_PROPERTIES: Record<string, Record<string, unknown>> = {
+  cwd: {
+    type: "string",
+    description:
+      "Optional subdirectory or nested Git worktree path strictly confined inside the server's --root directory (relative to --root or absolute inside --root).",
+  },
+  base_ref: {
+    type: "string",
+    description:
+      "Optional Git ref (e.g. origin/develop or origin/main) for the target worktree; defaults to the server's --base-ref or HEAD.",
+  },
+};
+
+export function getMcpToolDefinitions(allowSubtree: boolean): readonly McpToolDefinition[] {
+  if (!allowSubtree) return MCP_TOOL_DEFINITIONS;
+  return MCP_TOOL_DEFINITIONS.map((def) => {
+    const schema = def.inputSchema as { properties?: Record<string, unknown> };
+    return {
+      ...def,
+      inputSchema: {
+        ...def.inputSchema,
+        properties: {
+          ...(schema.properties ?? {}),
+          ...SUBTREE_WORKTREE_PROPERTIES,
+        },
+      },
+    };
+  });
+}
+
+function assertNoForbiddenKeys(
+  args: Record<string, unknown>,
+  allowed: readonly string[],
+  allowSubtree = false,
+): void {
   const allowedSet = new Set(allowed);
+  if (allowSubtree) {
+    allowedSet.add("cwd");
+    allowedSet.add("base_ref");
+  }
   for (const key of Object.keys(args)) {
-    if (key === "cwd" || key === "base_ref") {
+    if (!allowSubtree && (key === "cwd" || key === "base_ref")) {
       throw new Error(`Parameter "${key}" is not allowed: workspace and comparison base are pinned at server startup.`);
     }
     if (!allowedSet.has(key)) {
       throw new Error(`Unknown parameter "${key}".`);
     }
   }
+}
+
+async function resolveCallWorkspace(
+  ctx: McpRuntimeContext,
+  args: Record<string, unknown>,
+): Promise<PinnedWorkspace> {
+  if (!ctx.allowedRoot) return ctx.workspace;
+  let rawCwd: string | undefined;
+  if (args.cwd !== undefined) {
+    if (typeof args.cwd !== "string" || !args.cwd.trim()) {
+      throw new Error("Parameter 'cwd' must be a non-empty string path inside --root.");
+    }
+    rawCwd = args.cwd;
+  }
+  let rawBaseRef: string | undefined = ctx.defaultBaseRef;
+  if (args.base_ref !== undefined) {
+    if (typeof args.base_ref !== "string" || !args.base_ref.trim()) {
+      throw new Error("Parameter 'base_ref' must be a non-empty Git ref string.");
+    }
+    rawBaseRef = args.base_ref.trim();
+  }
+  if (rawCwd === undefined && args.base_ref === undefined) {
+    return ctx.workspace;
+  }
+  return resolveWorkspaceUnderRoot(ctx.allowedRoot, rawCwd, rawBaseRef);
 }
 
 export function parseModelWithEffort(raw: string): { model: string; effort?: string } {
@@ -264,14 +331,17 @@ export async function executeMcpTool(
   const deadlineMs = options.deadlineMs ?? Date.now() + ctx.timeoutMs;
   const signal = options.signal;
 
+  const allowSubtree = Boolean(ctx.allowedRoot);
+
   if (toolName === "aihub_diff_snapshot") {
-    assertNoForbiddenKeys(args, []);
-    const snap = await captureDiffSnapshot(ctx.workspace, { signal, deadlineMs });
+    assertNoForbiddenKeys(args, [], allowSubtree);
+    const workspace = await resolveCallWorkspace(ctx, args);
+    const snap = await captureDiffSnapshot(workspace, { signal, deadlineMs });
     return { ...snap };
   }
 
   if (toolName === "aihub_review_plan") {
-    assertNoForbiddenKeys(args, ["model", "task", "plan_md", "round", "max_usd"]);
+    assertNoForbiddenKeys(args, ["model", "task", "plan_md", "round", "max_usd"], allowSubtree);
     if (typeof args.model !== "string" || !args.model.trim()) {
       throw new Error("aihub_review_plan requires string parameter 'model'.");
     }
@@ -281,6 +351,7 @@ export async function executeMcpTool(
     if (typeof args.plan_md !== "string" || !args.plan_md.trim()) {
       throw new Error("aihub_review_plan requires non-empty string parameter 'plan_md'.");
     }
+    const workspace = await resolveCallWorkspace(ctx, args);
     const round =
       args.round === undefined
         ? 1
@@ -297,7 +368,7 @@ export async function executeMcpTool(
     const cleanTask = scrubFlowOutput(args.task, [ctx.apiKey]);
     const cleanPlan = scrubFlowOutput(args.plan_md, [ctx.apiKey]);
 
-    const toolset = createRepoToolset(ctx.workspace.root, [ctx.apiKey]);
+    const toolset = createRepoToolset(workspace.root, [ctx.apiKey]);
     const result = await runApiAgent<ReviewVerdict>({
       apiOrigin: ctx.apiOrigin,
       apiKey: ctx.apiKey,
@@ -351,13 +422,11 @@ export async function executeMcpTool(
 
   if (toolName === "aihub_verify_diff") {
     const startedAt = Date.now();
-    assertNoForbiddenKeys(args, [
-      "model",
-      "plan_md",
-      "required_checks_override",
-      "command_results",
-      "max_usd",
-    ]);
+    assertNoForbiddenKeys(
+      args,
+      ["model", "plan_md", "required_checks_override", "command_results", "max_usd"],
+      allowSubtree,
+    );
     if (typeof args.model !== "string" || !args.model.trim()) {
       throw new Error("aihub_verify_diff requires string parameter 'model'.");
     }
@@ -432,9 +501,11 @@ export async function executeMcpTool(
     const { model, effort } = parseModelWithEffort(args.model);
     const modelLabel = effort ? `${model}@${effort}` : model;
 
+    const workspace = await resolveCallWorkspace(ctx, args);
+
     // Pre-inference zero-spend guard 1: plan_md must have >= 1 evaluable acceptance criterion.
     const parsedAc = parseAcceptanceCriteriaSection(args.plan_md);
-    const startSnap = await captureDiffSnapshot(ctx.workspace, { signal, deadlineMs });
+    const startSnap = await captureDiffSnapshot(workspace, { signal, deadlineMs });
     if (parsedAc.items.length === 0) {
       return {
         verdict: "unverified",
@@ -478,7 +549,7 @@ export async function executeMcpTool(
 
     // Filter tracked comparison diff via shared NUL-delimited fail-closed filter + confined untracked excerpts.
     const filteredDiff = await buildFilteredComparisonDiff(
-      ctx.workspace,
+      workspace,
       startSnap.untracked_files,
       { signal, deadlineMs, extraSecrets: [ctx.apiKey] },
     );
@@ -509,7 +580,7 @@ export async function executeMcpTool(
             .join("\n\n")
         : "(none)";
 
-    const toolset = createRepoToolset(ctx.workspace.root, [ctx.apiKey]);
+    const toolset = createRepoToolset(workspace.root, [ctx.apiKey]);
     const result = await runApiAgent<VerifyVerdict>({
       apiOrigin: ctx.apiOrigin,
       apiKey: ctx.apiKey,
@@ -555,7 +626,7 @@ export async function executeMcpTool(
     });
 
     // Post-inference freshness recheck!
-    const endSnap = await captureDiffSnapshot(ctx.workspace, { signal, deadlineMs });
+    const endSnap = await captureDiffSnapshot(workspace, { signal, deadlineMs });
     const treeChanged = endSnap.diff_sha256 !== startSnap.diff_sha256;
 
     const unverifiedReasons: string[] = [];
