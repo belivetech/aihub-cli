@@ -192,7 +192,7 @@ describe("aihub doctor", () => {
     const respReq = posts.find((r) => r.url === "/api/v1/responses")!;
     expect(respReq.headers.authorization).toBe(`Bearer ${secret}`);
     expect(JSON.parse(respReq.body)).toMatchObject({
-      model: "openai/gpt-6.2-sol",
+      model: "openai/gpt-6.3-astra",
       max_output_tokens: 16,
       reasoning: { effort: "low" },
     });

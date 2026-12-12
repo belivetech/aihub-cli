@@ -54,7 +54,7 @@ describe("codex adapter", () => {
     expect(inv.args).toEqual([
       "--no-daemon",
       "-m",
-      "openai/gpt-6.2-sol",
+      "openai/gpt-6.3-astra",
       "-c",
       'model_reasoning_effort="low"',
       "-c",
@@ -157,7 +157,7 @@ describe("codex adapter", () => {
     });
     expect(olderCodex.args).toEqual([
       "-m",
-      "openai/gpt-6.2-sol",
+      "openai/gpt-6.3-astra",
       "-c",
       'model_reasoning_effort="low"',
       "-c",

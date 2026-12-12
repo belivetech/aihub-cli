@@ -57,13 +57,13 @@ describe("flow spec: role parsing & presets", () => {
     expect(Object.keys(BUILTIN_PRESETS).sort()).toEqual(["balanced", "thorough"]);
     const balanced = getPreset("balanced");
     expect(balanced.planner).toEqual({ backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" });
-    expect(balanced.reviewer).toEqual({ backend: "api", model: "openai/gpt-6.2-sol", effort: "medium" });
+    expect(balanced.reviewer).toEqual({ backend: "api", model: "openai/gpt-6.3-astra", effort: "medium" });
     expect(balanced.verifier).toEqual({ backend: "api", model: "google/gemini-4-hydrogen", effort: "medium" });
     expect(balanced.implementer).toEqual({ backend: "auto" });
 
     const thorough = getPreset("thorough");
     expect(thorough.planner).toEqual({ backend: "api", model: "anthropic/claude-opus-5-5", effort: "high" });
-    expect(thorough.reviewer).toEqual({ backend: "api", model: "openai/gpt-6-astra", effort: "high" });
+    expect(thorough.reviewer).toEqual({ backend: "api", model: "openai/gpt-6.3-astra", effort: "high" });
     expect(thorough.verifier).toEqual({ backend: "api", model: "anthropic/claude-fable-5-2", effort: "high" });
     expect(thorough.implementer).toEqual({ backend: "auto", effort: "high" });
     expect(() => getPreset("fast")).toThrow(/unknown preset/i);
@@ -87,7 +87,7 @@ describe("flow spec: role parsing & presets", () => {
     );
     expect(codexResolved).toEqual({
       backend: "codex",
-      model: "openai/gpt-6.2-sol",
+      model: "openai/gpt-6.3-astra",
       effort: "medium",
     });
 

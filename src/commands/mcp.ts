@@ -24,7 +24,7 @@ Usage:
 
 Tools exposed (strictly read-only; workspace & comparison base pinned at startup):
   aihub_diff_snapshot   Non-billable local snapshot returning diff_sha256 and changed file lists
-  aihub_review_plan     Review a plan with an explicit AI Hub model (e.g. openai/gpt-6.2-astra@medium)
+  aihub_review_plan     Review a plan with an explicit AI Hub model (e.g. openai/gpt-6.3-astra@medium)
   aihub_verify_diff     Verify the worktree diff + fresh command results with an explicit AI Hub model
 
 Options:

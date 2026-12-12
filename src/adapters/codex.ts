@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { TargetEnv } from "../credentials.js";
 
-export const CODEX_DEFAULT_MODEL = "openai/gpt-6.2-sol";
+export const CODEX_DEFAULT_MODEL = "openai/gpt-6.3-astra";
 export const CODEX_DEFAULT_EFFORT = "low";
 const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
 

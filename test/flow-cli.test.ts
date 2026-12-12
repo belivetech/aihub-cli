@@ -37,6 +37,15 @@ const MOCK_CATALOGUE = new Map<string, CatalogueModelInfo>([
     },
   ],
   [
+    "openai/gpt-6.3-astra",
+    {
+      id: "openai/gpt-6.3-astra",
+      supportsTools: true,
+      retiringOn: null,
+      pricing: { promptPerToken: 0.000008, completionPerToken: 0.00004 },
+    },
+  ],
+  [
     "openai/gpt-6.2-sol",
     {
       id: "openai/gpt-6.2-sol",
@@ -184,7 +193,7 @@ describe("aihub flow CLI command & preflight", () => {
     // 1. Built-in balanced
     const r1 = resolveFlowRolesWithSources({ findBinary: findCodex });
     expect(r1.presetName).toBe("balanced");
-    expect(r1.roles.reviewer.model).toBe("openai/gpt-6.2-sol");
+    expect(r1.roles.reviewer.model).toBe("openai/gpt-6.3-astra");
     expect(r1.sources).toEqual({ planner: "preset", reviewer: "preset", implementer: "preset", verifier: "preset" });
 
     // 2. Saved preset (thorough) > built-in balanced
@@ -196,7 +205,7 @@ describe("aihub flow CLI command & preflight", () => {
 
     const r2 = resolveFlowRolesWithSources({ savedFlow: cfgAfterPreset.flow, findBinary: findCodex });
     expect(r2.presetName).toBe("thorough");
-    expect(r2.roles.reviewer.model).toBe("openai/gpt-6-astra");
+    expect(r2.roles.reviewer.model).toBe("openai/gpt-6.3-astra");
     expect(r2.sources.reviewer).toBe("preset");
 
     // 3. Saved role > saved preset

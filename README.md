@@ -95,8 +95,8 @@ aihub flow resume --last
 
 | Preset | Planner (`api:`) | Reviewer (`api:`) | Implementer (`auto` via `aihub` adapter) | Verifier (`api:`) |
 | --- | --- | --- | --- | --- |
-| `balanced` *(default)* | `anthropic/claude-opus-5-5@medium` | `openai/gpt-6.2-sol@medium` | `auto` (`medium` default; inherits `config.jsonc`) | `google/gemini-4-hydrogen@medium` |
-| `thorough` | `anthropic/claude-opus-5-5@high` | `openai/gpt-6-astra@high` | `auto@high` (`high` forced) | `anthropic/claude-fable-5-2@high` |
+| `balanced` *(default)* | `anthropic/claude-opus-5-5@medium` | `openai/gpt-6.3-astra@medium` | `auto` (`medium` default; inherits `config.jsonc`) | `google/gemini-4-hydrogen@medium` |
+| `thorough` | `anthropic/claude-opus-5-5@high` | `openai/gpt-6.3-astra@high` | `auto@high` (`high` forced) | `anthropic/claude-fable-5-2@high` |
 
 - **How `auto` works:** `auto` scans `PATH` in priority order (`codex` → `claude` → `opencode` → `dsh` → `agy`), picks the first installed CLI, and launches it **through `aihub`'s own adapter** (for example `aihub codex` with isolated `CODEX_HOME=~/.aihub/codex/prod`, or `aihub claude` / `aihub agy`) routed to BeLive AI Hub using your AI Hub key — never your personal vendor login. On `balanced` (`auto`), it inherits your saved `defaults.<cli>.model` and `defaults.<cli>.effort` from `~/.aihub/config.jsonc` (falling back to `medium` on `codex`/`claude`/`agy`). On `thorough` (`auto@high`), `high` effort is forced while still inheriting any saved model for that CLI.
 
@@ -114,7 +114,7 @@ You can change any role in three ways (precedence per role: **CLI flag > saved `
    aihub config set flow.preset thorough
    aihub config set flow.planner api:anthropic/claude-opus-5-5@high
    aihub config set flow.reviewer api:deepseek/deepseek-v4-pro
-   aihub config set flow.implementer codex:openai/gpt-6.2-sol@high
+   aihub config set flow.implementer codex:openai/gpt-6.3-astra@high
    aihub config set flow.verifier api:google/gemini-4-hydrogen@medium
    aihub config show                 # inspect active defaults
    aihub config unset flow.verifier  # revert one role back to preset
