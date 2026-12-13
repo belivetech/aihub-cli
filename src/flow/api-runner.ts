@@ -101,6 +101,9 @@ export function extractJsonObject(text: string): unknown {
 interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string | null;
+  reasoning?: unknown;
+  reasoning_content?: unknown;
+  reasoning_details?: unknown;
   tool_calls?: Array<{
     id: string;
     type: "function";
@@ -203,6 +206,9 @@ export async function runApiAgent<T = unknown>(
   const callOnce = async (allowTools: boolean): Promise<{
     content: string;
     toolCalls: NonNullable<ChatMessage["tool_calls"]>;
+    reasoning?: unknown;
+    reasoning_content?: unknown;
+    reasoning_details?: unknown;
   }> => {
     checkBudget();
     if (turnsUsed >= maxTurns) {
@@ -271,7 +277,13 @@ export async function runApiAgent<T = unknown>(
     }
     const content = typeof msg.content === "string" ? msg.content : "";
     const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-    return { content, toolCalls };
+    return {
+      content,
+      toolCalls,
+      ...(msg.reasoning !== undefined ? { reasoning: msg.reasoning } : {}),
+      ...(msg.reasoning_content !== undefined ? { reasoning_content: msg.reasoning_content } : {}),
+      ...(msg.reasoning_details !== undefined ? { reasoning_details: msg.reasoning_details } : {}),
+    };
   };
 
   const elapsedLabel = () => {
@@ -291,7 +303,7 @@ export async function runApiAgent<T = unknown>(
       });
     }
     opts.onProgress?.(`turn ${turn}/${maxTurns} (${elapsedLabel()})`);
-    const { content, toolCalls } = await callOnce(!isFinalTurn);
+    const { content, toolCalls, reasoning, reasoning_content, reasoning_details } = await callOnce(!isFinalTurn);
     if (toolCalls.length === 0) {
       finalText = content;
       break;
@@ -300,6 +312,9 @@ export async function runApiAgent<T = unknown>(
     messages.push({
       role: "assistant",
       content: content || null,
+      ...(reasoning !== undefined ? { reasoning } : {}),
+      ...(reasoning_content !== undefined ? { reasoning_content } : {}),
+      ...(reasoning_details !== undefined ? { reasoning_details } : {}),
       tool_calls: toolCalls,
     });
 

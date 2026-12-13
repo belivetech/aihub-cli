@@ -290,4 +290,69 @@ describe("flow api-runner", () => {
       expect(line).not.toContain("exfil_secret_tool_name_999");
     }
   });
+
+  it("preserves assistant reasoning_details and reasoning_content across tool-call turns", async () => {
+    let turn = 0;
+    const seenAssistantMessages: Array<Record<string, unknown>> = [];
+    const origin = await startMockGateway((_req, body, res) => {
+      turn++;
+      const parsed = JSON.parse(body) as { messages: Array<Record<string, unknown>> };
+      if (turn === 2) {
+        const assistantMsg = parsed.messages.find((m) => m.role === "assistant");
+        if (assistantMsg) seenAssistantMessages.push(assistantMsg);
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      if (turn === 1) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  reasoning_content: "checking src/app.ts first",
+                  reasoning_details: [{ type: "reasoning.text", text: "checking src/app.ts first", signature: "sig_abc123" }],
+                  tool_calls: [
+                    {
+                      id: "call_r1",
+                      type: "function",
+                      function: { name: "read_file", arguments: '{"path":"src/app.ts"}' },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 40 },
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: "verified" } }],
+          usage: { prompt_tokens: 150, completion_tokens: 20 },
+        }),
+      );
+    });
+
+    const out = await runApiAgent({
+      stage: "mcp_review_plan",
+      round: 1,
+      apiOrigin: origin,
+      apiKey: "sk-tokenhub-live-testkey",
+      model: "anthropic/claude-opus-5-5",
+      effort: "medium",
+      systemPrompt: "Review",
+      userPrompt: "Plan",
+      toolset: dummyTools,
+      maxTurns: 4,
+    });
+
+    expect(out.text).toBe("verified");
+    expect(seenAssistantMessages).toHaveLength(1);
+    expect(seenAssistantMessages[0]?.reasoning_content).toBe("checking src/app.ts first");
+    expect(seenAssistantMessages[0]?.reasoning_details).toEqual([
+      { type: "reasoning.text", text: "checking src/app.ts first", signature: "sig_abc123" },
+    ]);
+  });
 });
