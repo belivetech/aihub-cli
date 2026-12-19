@@ -811,4 +811,94 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
       expect(body).not.toHaveProperty("reasoning_effort");
     }
   });
+
+  it("supports optional mcp.reviewer / mcp.verifier defaults and per-call override", async () => {
+    const defsWithDefaults = getMcpToolDefinitions(false, {
+      reviewer: "acme/default-reviewer@medium",
+      verifier: "acme/default-verifier@low",
+    });
+    const revDef = defsWithDefaults.find((d) => d.name === "aihub_review_plan")!;
+    const verDef = defsWithDefaults.find((d) => d.name === "aihub_verify_diff")!;
+    expect((revDef.inputSchema as { required: string[] }).required).not.toContain("model");
+    expect((verDef.inputSchema as { required: string[] }).required).not.toContain("model");
+
+    const repo = mkTmp("aihub-mcp-defaults-");
+    initRepo(repo);
+    const seenModels: string[] = [];
+    const srv = http.createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/api/v1/models") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: "acme/default-reviewer", supported_parameters: ["tools", "reasoning_effort"] },
+              { id: "acme/override-reviewer", supported_parameters: ["tools", "reasoning_effort"] },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.method === "POST" && req.url === "/api/v1/chat/completions") {
+        const chunks: Buffer[] = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { model: string };
+          seenModels.push(parsed.model);
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: JSON.stringify({ verdict: "approve", summary: "ok", findings: [] }),
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 5, completion_tokens: 5 },
+            }),
+          );
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    servers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const addr = srv.address() as { port: number };
+    const ws = await resolvePinnedWorkspace(repo);
+    const ctx: McpRuntimeContext = {
+      workspace: ws,
+      mcpDefaults: { reviewer: "acme/default-reviewer@medium" },
+      apiOrigin: `http://127.0.0.1:${addr.port}`,
+      apiKey: "sk-tokenhub-test-key",
+      maxUsd: 3.0,
+      maxTurns: 4,
+      timeoutMs: 10_000,
+    };
+
+    const usedDefault = await executeMcpTool(ctx, "aihub_review_plan", {
+      task: "Check",
+      plan_md: "## Scope\n- ok",
+    });
+    expect(usedDefault.model).toBe("acme/default-reviewer@medium");
+
+    const usedOverride = await executeMcpTool(ctx, "aihub_review_plan", {
+      model: "acme/override-reviewer@low",
+      task: "Check",
+      plan_md: "## Scope\n- ok",
+    });
+    expect(usedOverride.model).toBe("acme/override-reviewer@low");
+    expect(seenModels).toEqual(["acme/default-reviewer", "acme/override-reviewer"]);
+
+    for (const badModel of ["", "   ", null, 123]) {
+      await expect(
+        executeMcpTool(ctx, "aihub_review_plan", {
+          model: badModel,
+          task: "Check",
+          plan_md: "## Scope\n- ok",
+        }),
+      ).rejects.toThrow(/must be a non-empty string/);
+    }
+  });
 });

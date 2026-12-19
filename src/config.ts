@@ -10,6 +10,7 @@ import {
 
 export type ConfigHarnessName = "claude" | "codex" | "dsh" | "opencode" | "agy";
 export type FlowConfigField = "preset" | "planner" | "reviewer" | "implementer" | "verifier";
+export type McpConfigField = "reviewer" | "verifier";
 
 export interface HarnessDefaults {
   model?: string;
@@ -26,9 +27,15 @@ export interface FlowDefaults {
   readOnlyMcpError?: string;
 }
 
+export interface McpDefaults {
+  reviewer?: string;
+  verifier?: string;
+}
+
 export interface UserConfig {
   defaults: Partial<Record<ConfigHarnessName, HarnessDefaults>>;
   flow?: FlowDefaults;
+  mcp?: McpDefaults;
 }
 
 const ALL_HARNESSES: readonly ConfigHarnessName[] = ["claude", "codex", "dsh", "opencode", "agy"];
@@ -41,6 +48,8 @@ const ALL_FLOW_FIELDS: readonly FlowConfigField[] = [
   "verifier",
 ];
 const VALID_FLOW_FIELDS = new Set<FlowConfigField>(ALL_FLOW_FIELDS);
+const ALL_MCP_FIELDS: readonly McpConfigField[] = ["reviewer", "verifier"];
+const VALID_MCP_FIELDS = new Set<McpConfigField>(ALL_MCP_FIELDS);
 const EFFORT_HARNESSES = new Set<ConfigHarnessName>(["claude", "codex", "dsh", "agy"]);
 const VALID_CLAUDE_EFFORTS = new Set(["low", "medium", "high", "max"]);
 const VALID_STD_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
@@ -95,6 +104,11 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
   //   // "readOnlyMcp": {
   //   //   "atlassian": ["getJiraIssue", "searchJiraIssuesUsingJql"]
   //   // }
+  // },
+  // Optional default models for 'aihub mcp' (used when tool calls omit 'model'; per-call 'model' still overrides)
+  // "mcp": {
+  //   "reviewer": "openai/gpt-6.3-astra@medium",
+  //   "verifier": "google/gemini-4-hydrogen@medium"
   // }
 }
 `;
@@ -163,13 +177,14 @@ export function stripJsonc(raw: string): string {
 
 type ParsedConfigKey =
   | { kind: "harness"; harness: ConfigHarnessName; field: "model" | "effort" }
-  | { kind: "flow"; field: FlowConfigField };
+  | { kind: "flow"; field: FlowConfigField }
+  | { kind: "mcp"; field: McpConfigField };
 
 function parseConfigKey(rawKey: string): ParsedConfigKey {
   const parts = rawKey.trim().split(".");
   if (parts.length !== 2) {
     throw new Error(
-      `Invalid config key "${rawKey}". Expected "<harness>.model", "<harness>.effort", or "flow.<preset|planner|reviewer|implementer|verifier>".`,
+      `Invalid config key "${rawKey}". Expected "<harness>.model", "<harness>.effort", "flow.<preset|planner|reviewer|implementer|verifier>", or "mcp.<reviewer|verifier>".`,
     );
   }
   const [rawScope, rawField] = parts as [string, string];
@@ -181,9 +196,17 @@ function parseConfigKey(rawKey: string): ParsedConfigKey {
     }
     return { kind: "flow", field: rawField as FlowConfigField };
   }
+  if (rawScope === "mcp") {
+    if (!VALID_MCP_FIELDS.has(rawField as McpConfigField)) {
+      throw new Error(
+        `Unknown mcp config field "${rawField}" in "${rawKey}". Expected one of: ${ALL_MCP_FIELDS.join(", ")}.`,
+      );
+    }
+    return { kind: "mcp", field: rawField as McpConfigField };
+  }
   if (!VALID_HARNESSES.has(rawScope as ConfigHarnessName)) {
     throw new Error(
-      `Unknown harness "${rawScope}" in config key "${rawKey}". Expected one of: claude, codex, dsh, opencode, agy, flow.`,
+      `Unknown harness "${rawScope}" in config key "${rawKey}". Expected one of: claude, codex, dsh, opencode, agy, flow, mcp.`,
     );
   }
   const harness = rawScope as ConfigHarnessName;
@@ -222,6 +245,18 @@ function validateFlowConfigValue(field: FlowConfigField, rawValue: string): stri
 }
 
 const CONTROL_CHAR_RE_CONFIG = CONTROL_CHAR_REGEX;
+
+function validateMcpConfigValue(field: McpConfigField, rawValue: string): string {
+  const value = rawValue.trim();
+  if (!value || CONTROL_CHAR_RE_CONFIG.test(value) || /\s/.test(value)) {
+    throw new Error(`Invalid value for "mcp.${field}": must be a non-empty token with no whitespace.`);
+  }
+  const atIdx = value.lastIndexOf("@");
+  if (atIdx === 0 || (atIdx > 0 && atIdx === value.length - 1)) {
+    throw new Error(`Invalid value "${value}" for "mcp.${field}": expected "<model>" or "<model>@<effort>".`);
+  }
+  return value;
+}
 
 function validateConfigValue(harness: ConfigHarnessName, field: "model" | "effort", rawValue: string): string {
   const value = rawValue.trim();
@@ -311,7 +346,29 @@ export function loadUserConfig(aihubHome: string): UserConfig {
       flow = flowEntry;
     }
   }
-  return flow ? { defaults, flow } : { defaults };
+  const rawMcp = (parsed as { mcp?: unknown }).mcp;
+  let mcp: McpDefaults | undefined;
+  if (rawMcp && typeof rawMcp === "object" && !Array.isArray(rawMcp)) {
+    const rec = rawMcp as Record<string, unknown>;
+    const mcpEntry: McpDefaults = {};
+    for (const field of ALL_MCP_FIELDS) {
+      if (rec[field] === undefined) continue;
+      if (typeof rec[field] === "string") {
+        const trimmed = rec[field].trim();
+        if (trimmed.length > 0) mcpEntry[field] = trimmed;
+      } else {
+        mcpEntry[field] = String(rec[field]);
+      }
+    }
+    if (Object.keys(mcpEntry).length > 0) {
+      mcp = mcpEntry;
+    }
+  }
+  return {
+    defaults,
+    ...(flow ? { flow } : {}),
+    ...(mcp ? { mcp } : {}),
+  };
 }
 
 function writeRawConfigAtomically(aihubHome: string, content: string, targetPath?: string): string {
@@ -349,6 +406,15 @@ function serializeUserConfig(cfg: UserConfig): string {
       out.flow = cleanFlow;
     }
   }
+  if (cfg.mcp) {
+    const cleanMcp: Record<string, unknown> = {};
+    for (const field of ALL_MCP_FIELDS) {
+      if (cfg.mcp[field] !== undefined) cleanMcp[field] = cfg.mcp[field];
+    }
+    if (Object.keys(cleanMcp).length > 0) {
+      out.mcp = cleanMcp;
+    }
+  }
   return JSON.stringify(out, null, 2) + "\n";
 }
 
@@ -363,8 +429,12 @@ export function saveFlowDefaults(aihubHome: string, flowDefaults: FlowDefaults):
   }
   const next: UserConfig =
     Object.keys(cleaned).length > 0
-      ? { defaults: current.defaults, flow: { ...(current.flow ?? {}), ...cleaned } }
-      : { defaults: current.defaults };
+      ? {
+          defaults: current.defaults,
+          flow: { ...(current.flow ?? {}), ...cleaned },
+          ...(current.mcp ? { mcp: current.mcp } : {}),
+        }
+      : { defaults: current.defaults, ...(current.mcp ? { mcp: current.mcp } : {}) };
   return writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
 }
 
@@ -377,6 +447,19 @@ export function setUserConfigKey(aihubHome: string, rawKey: string, rawValue: st
       defaults: current.defaults,
       flow: {
         ...(current.flow ?? {}),
+        [parsedKey.field]: value,
+      },
+      ...(current.mcp ? { mcp: current.mcp } : {}),
+    };
+    return writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
+  }
+  if (parsedKey.kind === "mcp") {
+    const value = validateMcpConfigValue(parsedKey.field, rawValue);
+    const next: UserConfig = {
+      defaults: current.defaults,
+      ...(current.flow ? { flow: current.flow } : {}),
+      mcp: {
+        ...(current.mcp ?? {}),
         [parsedKey.field]: value,
       },
     };
@@ -393,6 +476,7 @@ export function setUserConfigKey(aihubHome: string, rawKey: string, rawValue: st
       },
     },
     ...(current.flow ? { flow: current.flow } : {}),
+    ...(current.mcp ? { mcp: current.mcp } : {}),
   };
   return writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
 }
@@ -404,10 +488,23 @@ export function unsetUserConfigKey(aihubHome: string, rawKey: string): boolean {
     if (!current.flow || current.flow[parsedKey.field] === undefined) return false;
     const nextFlow: FlowDefaults = { ...current.flow };
     delete nextFlow[parsedKey.field];
-    const next: UserConfig =
-      Object.keys(nextFlow).length > 0
-        ? { defaults: current.defaults, flow: nextFlow }
-        : { defaults: current.defaults };
+    const next: UserConfig = {
+      defaults: current.defaults,
+      ...(Object.keys(nextFlow).length > 0 ? { flow: nextFlow } : {}),
+      ...(current.mcp ? { mcp: current.mcp } : {}),
+    };
+    writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
+    return true;
+  }
+  if (parsedKey.kind === "mcp") {
+    if (!current.mcp || current.mcp[parsedKey.field] === undefined) return false;
+    const nextMcp: McpDefaults = { ...current.mcp };
+    delete nextMcp[parsedKey.field];
+    const next: UserConfig = {
+      defaults: current.defaults,
+      ...(current.flow ? { flow: current.flow } : {}),
+      ...(Object.keys(nextMcp).length > 0 ? { mcp: nextMcp } : {}),
+    };
     writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
     return true;
   }
@@ -422,9 +519,11 @@ export function unsetUserConfigKey(aihubHome: string, rawKey: string): boolean {
   } else {
     nextDefaults[harness] = updatedHarness;
   }
-  const next: UserConfig = current.flow
-    ? { defaults: nextDefaults, flow: current.flow }
-    : { defaults: nextDefaults };
+  const next: UserConfig = {
+    defaults: nextDefaults,
+    ...(current.flow ? { flow: current.flow } : {}),
+    ...(current.mcp ? { mcp: current.mcp } : {}),
+  };
   writeRawConfigAtomically(aihubHome, serializeUserConfig(next));
   return true;
 }
@@ -483,6 +582,14 @@ export function runConfigCommand(opts: RunConfigOptions): number {
         write(`  flow.${"readOnlyMcp".padEnd(12)} ${formatted}\n`);
       } else if (cfg.flow.readOnlyMcpError) {
         write(`  flow.${"readOnlyMcp".padEnd(12)} (invalid: ${cfg.flow.readOnlyMcpError})\n`);
+      }
+    }
+    if (cfg.mcp && Object.keys(cfg.mcp).length > 0) {
+      write(`\nMCP defaults (${path.basename(filePath)}):\n`);
+      for (const field of ALL_MCP_FIELDS) {
+        if (cfg.mcp[field] !== undefined) {
+          write(`  mcp.${field.padEnd(13)} ${cfg.mcp[field]}\n`);
+        }
       }
     }
     return 0;

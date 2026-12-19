@@ -3,7 +3,11 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildAgyInvocation, checkAgySupport } from "../src/adapters/agy.js";
+import {
+  buildAgyInvocation,
+  checkAgySupport,
+  normalizeAgyCatalogueId,
+} from "../src/adapters/agy.js";
 import { resolveBinaryOnPath } from "../src/commands/doctor.js";
 import { resolveTargetEnv } from "../src/credentials.js";
 import { runCli } from "../src/cli.js";
@@ -277,6 +281,108 @@ describe("agy adapter (requires agy >= 1.5, session --settings on real HOME)", (
       "-p",
       "hello",
     ]);
+
+    // Any canonical google/<slug> strips prefix, and suffixed aliases avoid redundant or conflicting --effort
+    const invNeonCanonical = buildAgyInvocation({
+      aihubHome: sb.aihubHome,
+      homeDir: sb.homeDir,
+      target,
+      apiKey: secret,
+      model: "google/gemini-4-neon",
+      effort: "high",
+      parentEnv: { PATH: "/usr/bin" },
+      forwardedArgs: ["-p", "hello"],
+    });
+    expect(invNeonCanonical.args).toEqual([
+      "--settings",
+      '{"modelProvider":"gemini","customModelsConfig":{}}',
+      "--model",
+      "gemini-4-neon",
+      "--effort",
+      "high",
+      "-p",
+      "hello",
+    ]);
+
+    const invNeonRedundant = buildAgyInvocation({
+      aihubHome: sb.aihubHome,
+      homeDir: sb.homeDir,
+      target,
+      apiKey: secret,
+      model: "gemini-4-neon-medium",
+      effort: "medium",
+      parentEnv: { PATH: "/usr/bin" },
+      forwardedArgs: ["-p", "hello"],
+    });
+    expect(invNeonRedundant.args).toEqual([
+      "--settings",
+      '{"modelProvider":"gemini","customModelsConfig":{}}',
+      "--model",
+      "gemini-4-neon-medium",
+      "-p",
+      "hello",
+    ]);
+
+    const invNeonOverride = buildAgyInvocation({
+      aihubHome: sb.aihubHome,
+      homeDir: sb.homeDir,
+      target,
+      apiKey: secret,
+      model: "gemini-4-neon-medium",
+      effort: "high",
+      parentEnv: { PATH: "/usr/bin" },
+      forwardedArgs: ["-p", "hello"],
+    });
+    expect(invNeonOverride.args).toEqual([
+      "--settings",
+      '{"modelProvider":"gemini","customModelsConfig":{}}',
+      "--model",
+      "gemini-4-neon",
+      "--effort",
+      "high",
+      "-p",
+      "hello",
+    ]);
+
+    expect(normalizeAgyCatalogueId("google/gemini-4-neon")).toBe("google/gemini-4-neon");
+    expect(normalizeAgyCatalogueId("gemini-4-neon-medium")).toBe("google/gemini-4-neon");
+    expect(normalizeAgyCatalogueId("gemini-4-argon")).toBe("google/gemini-4-argon");
+    expect(normalizeAgyCatalogueId("custom-local-model")).toBeNull();
+
+    // explicitModel does not inject --model on subcommands, --help, or when caller already passed --model
+    const invSubExplicit = buildAgyInvocation({
+      aihubHome: sb.aihubHome,
+      homeDir: sb.homeDir,
+      target,
+      apiKey: secret,
+      model: "gemini-4-neon-medium",
+      parentEnv: { PATH: "/usr/bin" },
+      forwardedArgs: ["models"],
+    });
+    expect(invSubExplicit.args).not.toContain("--model");
+
+    const invHelpExplicit = buildAgyInvocation({
+      aihubHome: sb.aihubHome,
+      homeDir: sb.homeDir,
+      target,
+      apiKey: secret,
+      model: "gemini-4-neon-medium",
+      parentEnv: { PATH: "/usr/bin" },
+      forwardedArgs: ["--help"],
+    });
+    expect(invHelpExplicit.args).not.toContain("--model");
+
+    const invCallerModel = buildAgyInvocation({
+      aihubHome: sb.aihubHome,
+      homeDir: sb.homeDir,
+      target,
+      apiKey: secret,
+      model: "gemini-4-neon-medium",
+      parentEnv: { PATH: "/usr/bin" },
+      forwardedArgs: ["--model", "gemini-4-hydrogen-low", "-p", "hi"],
+    });
+    expect(invCallerModel.args.filter((a) => a === "--model")).toHaveLength(1);
+    expect(invCallerModel.args).toContain("gemini-4-hydrogen-low");
 
     // Non-chat subcommand omits --model, and a prompt whose text is '--settings' is passed through as the prompt
     const invSub = buildAgyInvocation({

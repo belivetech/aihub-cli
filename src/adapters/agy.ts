@@ -8,6 +8,63 @@ export const AGY_DEFAULT_CLIENT_MODEL = "gemini-4-argon-medium";
 export const AGY_DEFAULT_BASE_MODEL = "gemini-4-argon";
 export const AGY_DEFAULT_WIRE_MODEL = "google/gemini-4-argon";
 
+const AGY_EFFORT_SUFFIX_RE = /^(.+)-(none|low|medium|high|xhigh|max)$/;
+
+/**
+ * Normalizes a canonical AI Hub Google catalogue ID (`google/gemini-4-neon`) or
+ * `agy` client alias (`gemini-4-neon-medium`) to the canonical catalogue ID
+ * (`google/gemini-4-neon`), returning `null` for non-Gemini custom model IDs.
+ */
+export function normalizeAgyCatalogueId(rawModel: string): string | null {
+  const trimmed = rawModel.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes("/")) {
+    return trimmed.startsWith("google/") ? trimmed : null;
+  }
+  if (!trimmed.startsWith("gemini-")) return null;
+  const match = AGY_EFFORT_SUFFIX_RE.exec(trimmed);
+  const base = match ? match[1]! : trimmed;
+  return `google/${base}`;
+}
+
+/**
+ * Maps a model (`google/<slug>` or `agy` alias) and optional effort level to
+ * the `--model` / `--effort` flags passed to `agy`, avoiding redundant or
+ * conflicting `--effort` alongside a suffixed model alias.
+ */
+export function resolveAgyModelAndEffort(
+  rawModel: string,
+  explicitEffort: string | undefined,
+  callerHasEffort: boolean,
+): { modelArg: string; effortArg?: string } {
+  const trimmed = rawModel.trim();
+  const stripped = trimmed.startsWith("google/") ? trimmed.slice("google/".length) : trimmed;
+  const match = AGY_EFFORT_SUFFIX_RE.exec(stripped);
+  const hasEffectiveEffort = callerHasEffort || Boolean(explicitEffort);
+
+  if (match) {
+    const [, base, suffixEffort] = match as unknown as [string, string, string];
+    if (callerHasEffort) {
+      return { modelArg: base };
+    }
+    if (explicitEffort) {
+      if (explicitEffort === suffixEffort) {
+        return { modelArg: stripped };
+      }
+      return { modelArg: base, effortArg: explicitEffort };
+    }
+    return { modelArg: stripped };
+  }
+
+  if (trimmed === AGY_DEFAULT_WIRE_MODEL && !hasEffectiveEffort) {
+    return { modelArg: AGY_DEFAULT_CLIENT_MODEL };
+  }
+  if (explicitEffort && !callerHasEffort) {
+    return { modelArg: stripped, effortArg: explicitEffort };
+  }
+  return { modelArg: stripped };
+}
+
 const UNSET_GOOGLE_PARENT_ENV_KEYS = [
   "GOOGLE_API_KEY",
   "GOOGLE_GENAI_USE_VERTEXAI",
@@ -437,12 +494,22 @@ export function buildAgyInvocation(opts: BuildAgyInvocationOptions): AgyInvocati
   const hasEffectiveEffort = callerHasEffort || Boolean(explicitEffort);
   const defaultArgonModel = hasEffectiveEffort ? AGY_DEFAULT_BASE_MODEL : AGY_DEFAULT_CLIENT_MODEL;
   if (explicitModel) {
-    args.push("--model", explicitModel === AGY_DEFAULT_WIRE_MODEL ? defaultArgonModel : explicitModel);
-  } else if (!callerHasModel && !callerSetModelInSettings && !callerHasHelpOrVersion && !isSubcommand) {
-    args.push("--model", defaultArgonModel);
-  }
-  if (explicitEffort && !callerHasEffort && !callerHasHelpOrVersion && !isSubcommand) {
-    args.push("--effort", explicitEffort);
+    if (!callerHasHelpOrVersion && !isSubcommand) {
+      const resolved = resolveAgyModelAndEffort(explicitModel, explicitEffort, callerHasEffort);
+      if (!callerHasModel && !callerSetModelInSettings) {
+        args.push("--model", resolved.modelArg);
+      }
+      if (resolved.effortArg) {
+        args.push("--effort", resolved.effortArg);
+      }
+    }
+  } else {
+    if (!callerHasModel && !callerSetModelInSettings && !callerHasHelpOrVersion && !isSubcommand) {
+      args.push("--model", defaultArgonModel);
+    }
+    if (explicitEffort && !callerHasEffort && !callerHasHelpOrVersion && !isSubcommand) {
+      args.push("--effort", explicitEffort);
+    }
   }
   args.push(...remainingArgs);
 

@@ -1,3 +1,4 @@
+import type { McpDefaults } from "../config.js";
 import {
   fetchCatalogueModels,
   runApiAgent,
@@ -39,6 +40,7 @@ export interface McpRuntimeContext {
   /** When set (`aihub mcp --root <dir>`), callers may pass `cwd` and `base_ref` strictly confined inside this directory. */
   allowedRoot?: string;
   defaultBaseRef?: string;
+  mcpDefaults?: McpDefaults;
   apiOrigin: string;
   apiKey: string;
   maxUsd: number;
@@ -169,18 +171,42 @@ const SUBTREE_WORKTREE_PROPERTIES: Record<string, Record<string, unknown>> = {
   },
 };
 
-export function getMcpToolDefinitions(allowSubtree: boolean): readonly McpToolDefinition[] {
-  if (!allowSubtree) return MCP_TOOL_DEFINITIONS;
+export function getMcpToolDefinitions(
+  allowSubtree: boolean,
+  mcpDefaults?: McpDefaults,
+): readonly McpToolDefinition[] {
   return MCP_TOOL_DEFINITIONS.map((def) => {
-    const schema = def.inputSchema as { properties?: Record<string, unknown> };
+    const schema = def.inputSchema as {
+      properties?: Record<string, unknown>;
+      required?: readonly string[];
+    };
+    const defaultModel =
+      def.name === "aihub_review_plan"
+        ? mcpDefaults?.reviewer?.trim()
+        : def.name === "aihub_verify_diff"
+          ? mcpDefaults?.verifier?.trim()
+          : undefined;
+    const baseProps = { ...(schema.properties ?? {}) };
+    let required = schema.required ? [...schema.required] : undefined;
+    if (defaultModel && baseProps.model && typeof baseProps.model === "object") {
+      const modelProp = baseProps.model as Record<string, unknown>;
+      baseProps.model = {
+        ...modelProp,
+        description: `${String(modelProp.description ?? "")} Optional; defaults to configured "${defaultModel}".`.trim(),
+      };
+      if (required) {
+        required = required.filter((k) => k !== "model");
+      }
+    }
+    if (allowSubtree) {
+      Object.assign(baseProps, SUBTREE_WORKTREE_PROPERTIES);
+    }
     return {
       ...def,
       inputSchema: {
         ...def.inputSchema,
-        properties: {
-          ...(schema.properties ?? {}),
-          ...SUBTREE_WORKTREE_PROPERTIES,
-        },
+        properties: baseProps,
+        ...(required ? { required } : {}),
       },
     };
   });
@@ -342,8 +368,19 @@ export async function executeMcpTool(
 
   if (toolName === "aihub_review_plan") {
     assertNoForbiddenKeys(args, ["model", "task", "plan_md", "round", "max_usd"], allowSubtree);
-    if (typeof args.model !== "string" || !args.model.trim()) {
-      throw new Error("aihub_review_plan requires string parameter 'model'.");
+    let rawModel: string | undefined;
+    if (args.model !== undefined) {
+      if (typeof args.model !== "string" || !args.model.trim()) {
+        throw new Error("aihub_review_plan parameter 'model' must be a non-empty string.");
+      }
+      rawModel = args.model;
+    } else {
+      rawModel = ctx.mcpDefaults?.reviewer?.trim();
+    }
+    if (!rawModel) {
+      throw new Error(
+        "aihub_review_plan requires string parameter 'model' (or configure mcp.reviewer via 'aihub config set mcp.reviewer <model[@effort]>').",
+      );
     }
     if (typeof args.task !== "string" || !args.task.trim()) {
       throw new Error("aihub_review_plan requires non-empty string parameter 'task'.");
@@ -361,7 +398,7 @@ export async function executeMcpTool(
               throw new Error("Parameter 'round' must be an integer >= 1.");
             })();
     const maxUsd = effectiveMaxUsd(args.max_usd, ctx.maxUsd);
-    const { model, effort } = parseModelWithEffort(args.model);
+    const { model, effort } = parseModelWithEffort(rawModel);
     const modelInfo = await resolveCatalogueModel(ctx, model, signal, deadlineMs);
     const effectiveEffort =
       effort && modelInfo.supportsReasoningEffort === false ? undefined : effort;
@@ -429,8 +466,19 @@ export async function executeMcpTool(
       ["model", "plan_md", "required_checks_override", "command_results", "max_usd"],
       allowSubtree,
     );
-    if (typeof args.model !== "string" || !args.model.trim()) {
-      throw new Error("aihub_verify_diff requires string parameter 'model'.");
+    let rawVerifyModel: string | undefined;
+    if (args.model !== undefined) {
+      if (typeof args.model !== "string" || !args.model.trim()) {
+        throw new Error("aihub_verify_diff parameter 'model' must be a non-empty string.");
+      }
+      rawVerifyModel = args.model;
+    } else {
+      rawVerifyModel = ctx.mcpDefaults?.verifier?.trim();
+    }
+    if (!rawVerifyModel) {
+      throw new Error(
+        "aihub_verify_diff requires string parameter 'model' (or configure mcp.verifier via 'aihub config set mcp.verifier <model[@effort]>').",
+      );
     }
     if (typeof args.plan_md !== "string" || !args.plan_md.trim()) {
       throw new Error("aihub_verify_diff requires non-empty string parameter 'plan_md'.");
@@ -500,7 +548,7 @@ export async function executeMcpTool(
     });
 
     const maxUsd = effectiveMaxUsd(args.max_usd, ctx.maxUsd);
-    const { model, effort } = parseModelWithEffort(args.model);
+    const { model, effort } = parseModelWithEffort(rawVerifyModel);
     const modelLabel = effort ? `${model}@${effort}` : model;
 
     const workspace = await resolveCallWorkspace(ctx, args);

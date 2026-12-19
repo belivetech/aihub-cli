@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { AGY_DEFAULT_WIRE_MODEL, checkAgySupport } from "../adapters/agy.js";
+import { AGY_DEFAULT_WIRE_MODEL, checkAgySupport, normalizeAgyCatalogueId } from "../adapters/agy.js";
 import { CLAUDE_DEFAULT_TIERED_ROLES, inspectClaudeSettings } from "../adapters/claude.js";
 import { CODEX_DEFAULT_MODEL } from "../adapters/codex.js";
+import { parseCataloguePayload, type CatalogueModel } from "../catalogue.js";
 import { loadUserConfig } from "../config.js";
 import {
   DEFAULT_CATALOGUE_MODELS,
@@ -12,6 +13,7 @@ import {
   type TargetEnv,
 } from "../credentials.js";
 import { parseRoleSpec } from "../flow/spec.js";
+import { parseModelWithEffort } from "../mcp/tools.js";
 import { scrubSecrets } from "../redact.js";
 
 export interface RunDoctorOptions {
@@ -97,12 +99,6 @@ function readBinaryVersion(binPath: string, env: NodeJS.ProcessEnv): string {
   });
   const firstLine = (r.stdout || r.stderr || "").trim().split(/\r?\n/)[0]?.trim();
   return firstLine || "installed";
-}
-
-interface CatalogueModelEntry {
-  id?: unknown;
-  retiring_on?: unknown;
-  replacement?: unknown;
 }
 
 async function fetchJsonWithTimeout(
@@ -264,21 +260,24 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<number> {
 
   // 4. Unauthenticated discovery + retirement checks
   try {
-    const v1 = await fetchJsonWithTimeout(`${opts.target.apiOrigin}/api/v1/models`, { method: "GET" });
-    const list =
-      v1.body && typeof v1.body === "object" && Array.isArray((v1.body as { data?: unknown }).data)
-        ? ((v1.body as { data: CatalogueModelEntry[] }).data)
-        : null;
+    const modelsUrl = `${opts.target.apiOrigin}/api/v1/models`;
+    const v1 = await fetchJsonWithTimeout(modelsUrl, { method: "GET" });
+    let list: CatalogueModel[] | null = null;
+    if (v1.status === 200) {
+      try {
+        list = parseCataloguePayload(v1.body, modelsUrl);
+      } catch {
+        list = null;
+      }
+    }
     if (v1.status !== 200 || !list) {
       write(`[FAIL] discovery GET /api/v1/models: HTTP ${v1.status}\n`);
       hardFailures++;
     } else {
       write(`[OK] discovery GET /api/v1/models: HTTP 200 (${list.length} models)\n`);
-      const byId = new Map<string, CatalogueModelEntry>();
+      const byId = new Map<string, CatalogueModel>();
       for (const item of list) {
-        if (item && typeof item.id === "string") {
-          byId.set(item.id, item);
-        }
+        byId.set(item.id, item);
       }
       for (const defaultId of DEFAULT_CATALOGUE_MODELS) {
         const entry = byId.get(defaultId);
@@ -286,31 +285,31 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<number> {
           write(`[WARN] default model missing from catalogue: ${defaultId}\n`);
           continue;
         }
-        if (typeof entry.retiring_on === "string" && entry.retiring_on.length > 0) {
-          const repl =
-            typeof entry.replacement === "string" && entry.replacement.length > 0
-              ? ` -> replacement: ${entry.replacement}`
-              : "";
-          write(`[WARN] default model retiring: ${defaultId} (retiring_on=${entry.retiring_on}${repl})\n`);
+        if (entry.retiringOn) {
+          const repl = entry.replacement ? ` -> replacement: ${entry.replacement}` : "";
+          write(`[WARN] default model retiring: ${defaultId} (retiring_on=${entry.retiringOn}${repl})\n`);
         }
       }
 
-      // Check models referenced in the user's saved config.jsonc (skip non-canonical agy aliases)
+      // Check models referenced in the user's saved config.jsonc
       try {
         const userCfg = loadUserConfig(opts.aihubHome);
-        const normalizeModelForCatalogue = (backend: string, model: string): string =>
-          backend === "opencode" && model.startsWith("tokenhub/")
-            ? model.slice("tokenhub/".length)
-            : model;
-        const configuredRefs: Array<{ label: string; model: string }> = [];
+        const normalizeModelForCatalogue = (backend: string, model: string): string | null => {
+          if (backend === "opencode" && model.startsWith("tokenhub/")) {
+            return model.slice("tokenhub/".length);
+          }
+          if (backend === "agy") {
+            return normalizeAgyCatalogueId(model);
+          }
+          return model;
+        };
+        const configuredRefs: Array<{ label: string; model: string; requireTools?: boolean }> = [];
         for (const harness of ["claude", "codex", "dsh", "opencode", "agy"] as const) {
           const m = userCfg.defaults[harness]?.model;
           if (!m) continue;
-          if (harness === "agy" && !m.includes("/")) continue;
-          configuredRefs.push({
-            label: `defaults.${harness}.model`,
-            model: normalizeModelForCatalogue(harness, m),
-          });
+          const normalized = normalizeModelForCatalogue(harness, m);
+          if (!normalized) continue;
+          configuredRefs.push({ label: `defaults.${harness}.model`, model: normalized });
         }
         if (userCfg.flow) {
           for (const field of ["planner", "reviewer", "implementer", "verifier"] as const) {
@@ -319,13 +318,31 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<number> {
             try {
               const spec = parseRoleSpec(raw);
               if (spec.backend === "auto") continue;
-              if (spec.backend === "agy" && !spec.model.includes("/")) continue;
+              const normalized = normalizeModelForCatalogue(spec.backend, spec.model);
+              if (!normalized) continue;
               configuredRefs.push({
                 label: `flow.${field}`,
-                model: normalizeModelForCatalogue(spec.backend, spec.model),
+                model: normalized,
+                requireTools: spec.backend === "api",
               });
             } catch {
               write(`[WARN] config flow.${field} could not be parsed: ${raw}\n`);
+            }
+          }
+        }
+        if (userCfg.mcp) {
+          for (const field of ["reviewer", "verifier"] as const) {
+            const raw = userCfg.mcp[field];
+            if (!raw) continue;
+            try {
+              const { model } = parseModelWithEffort(raw);
+              configuredRefs.push({
+                label: `mcp.${field}`,
+                model,
+                requireTools: true,
+              });
+            } catch {
+              write(`[WARN] config mcp.${field} could not be parsed: ${raw}\n`);
             }
           }
         }
@@ -335,13 +352,15 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<number> {
             write(`[WARN] config ${ref.label} missing from catalogue: ${ref.model}\n`);
             continue;
           }
-          if (typeof entry.retiring_on === "string" && entry.retiring_on.length > 0) {
-            const repl =
-              typeof entry.replacement === "string" && entry.replacement.length > 0
-                ? ` -> replacement: ${entry.replacement}`
-                : "";
+          if (entry.retiringOn) {
+            const repl = entry.replacement ? ` -> replacement: ${entry.replacement}` : "";
             write(
-              `[WARN] config ${ref.label} retiring: ${ref.model} (retiring_on=${entry.retiring_on}${repl})\n`,
+              `[WARN] config ${ref.label} retiring: ${ref.model} (retiring_on=${entry.retiringOn}${repl})\n`,
+            );
+          }
+          if (ref.requireTools && !entry.supportsTools) {
+            write(
+              `[WARN] config ${ref.label} does not advertise tool calling ("tools"): ${ref.model}\n`,
             );
           }
         }

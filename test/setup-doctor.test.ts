@@ -42,11 +42,23 @@ async function startTestGateway(opts?: {
     });
 
     if (req.method === "GET" && req.url === "/api/v1/models") {
-      const data = DEFAULT_CATALOGUE_MODELS.filter((id) => id !== opts?.omitModel).map((id) => ({
-        id,
-        retiring_on: opts?.retiringModel?.id === id ? opts.retiringModel.retiring_on : null,
-        replacement: opts?.retiringModel?.id === id ? opts.retiringModel.replacement : null,
-      }));
+      const data: Array<Record<string, unknown>> = [
+        ...DEFAULT_CATALOGUE_MODELS,
+        "google/gemini-4-neon",
+      ]
+        .filter((id) => id !== opts?.omitModel)
+        .map((id) => ({
+          id,
+          supported_parameters: ["tools"],
+          retiring_on: opts?.retiringModel?.id === id ? opts.retiringModel.retiring_on : null,
+          replacement: opts?.retiringModel?.id === id ? opts.retiringModel.replacement : null,
+        }));
+      data.push({
+        id: "kling/no-tools-model",
+        supported_parameters: [],
+        retiring_on: null,
+        replacement: null,
+      });
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ data }));
       return;
@@ -356,7 +368,7 @@ describe("aihub doctor", () => {
     expect(okLines.join("")).toContain("[OK] binary agy: 1.5.0");
   });
 
-  it("warns when saved config.jsonc references a retiring or missing model and skips agy client aliases", async () => {
+  it("warns when saved config.jsonc references retiring or missing models across defaults, flow, mcp, and canonicalized agy aliases", async () => {
     const sb = makeSandbox();
     const gw = await startTestGateway({
       retiringModel: {
@@ -377,7 +389,11 @@ describe("aihub doctor", () => {
         flow: {
           reviewer: "api:openai/gpt-6.2-sol@medium",
           implementer: "opencode:tokenhub/deepseek/deepseek-v4-pro-0813",
-          planner: "agy:gemini-4-neon@medium",
+          planner: "agy:gemini-4-carbon@medium",
+        },
+        mcp: {
+          reviewer: "openai/gpt-6.2-sol@medium",
+          verifier: "kling/no-tools-model",
         },
       }),
       { mode: 0o600 },
@@ -399,9 +415,11 @@ describe("aihub doctor", () => {
     expect(code).toBe(0);
     expect(report).toContain("[WARN] config defaults.dsh.model missing from catalogue: deepseek/retired-missing");
     expect(report).toContain("[WARN] config flow.reviewer retiring: openai/gpt-6.2-sol (retiring_on=2027-01-16 -> replacement: openai/gpt-6.3-astra)");
+    expect(report).toContain("[WARN] config flow.planner missing from catalogue: google/gemini-4-carbon");
+    expect(report).toContain("[WARN] config mcp.reviewer retiring: openai/gpt-6.2-sol");
+    expect(report).toContain('[WARN] config mcp.verifier does not advertise tool calling ("tools"): kling/no-tools-model');
     expect(report).not.toContain("defaults.opencode.model");
     expect(report).not.toContain("flow.implementer");
     expect(report).not.toContain("defaults.agy.model");
-    expect(report).not.toContain("flow.planner");
   });
 });
