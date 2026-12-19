@@ -711,4 +711,104 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
       /not allowed: workspace and comparison base are pinned/,
     );
   });
+
+  it("omits reasoning_effort when a model declares no reasoning_effort support", async () => {
+    const repo = mkTmp("aihub-mcp-noeffort-");
+    initRepo(repo);
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 2;\n");
+    const capturedBodies: Array<Record<string, unknown>> = [];
+
+    const srv = http.createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/api/v1/models") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: "acme/no-effort-model",
+                supported_parameters: ["tools"],
+                pricing: { prompt: "0.000001", completion: "0.000002" },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.method === "POST" && req.url === "/api/v1/chat/completions") {
+        const chunks: Buffer[] = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+          capturedBodies.push(parsed);
+          const isVerify = capturedBodies.length === 2;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: JSON.stringify(
+                      isVerify
+                        ? {
+                            verdict: "pass",
+                            summary: "ok",
+                            criteria: [{ criterion: "AC1: works", status: "pass", evidence: "app.ts" }],
+                            findings: [],
+                          }
+                        : { verdict: "approve", summary: "ok", findings: [] },
+                    ),
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 5 },
+            }),
+          );
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    servers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const addr = srv.address() as { port: number };
+    const ws = await resolvePinnedWorkspace(repo);
+    const ctx: McpRuntimeContext = {
+      workspace: ws,
+      apiOrigin: `http://127.0.0.1:${addr.port}`,
+      apiKey: "sk-tokenhub-test-key",
+      maxUsd: 3.0,
+      maxTurns: 4,
+      timeoutMs: 10_000,
+    };
+
+    const reviewOut = await executeMcpTool(ctx, "aihub_review_plan", {
+      model: "acme/no-effort-model@high",
+      task: "Check thing",
+      plan_md: "## Scope\n- check",
+    });
+    expect(reviewOut.model).toBe("acme/no-effort-model");
+    expect(reviewOut.verdict).toBe("approve");
+
+    const snap = await executeMcpTool(ctx, "aihub_diff_snapshot", {});
+    const verifyOut = await executeMcpTool(ctx, "aihub_verify_diff", {
+      model: "acme/no-effort-model@high",
+      plan_md: "## Acceptance Criteria\n- AC1: works\n## Verification Commands\n- echo ok",
+      command_results: [
+        {
+          cmd: "echo ok",
+          exit_code: 0,
+          output: "ok",
+          before_diff_sha256: snap.diff_sha256,
+          after_diff_sha256: snap.diff_sha256,
+        },
+      ],
+    });
+    expect(verifyOut.model).toBe("acme/no-effort-model");
+    expect(verifyOut.verdict).toBe("pass");
+    expect(capturedBodies).toHaveLength(2);
+    for (const body of capturedBodies) {
+      expect(body).not.toHaveProperty("reasoning_effort");
+    }
+  });
 });

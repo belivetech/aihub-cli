@@ -1,12 +1,13 @@
 import type { TargetEnv } from "../credentials.js";
 
-export const OPENCODE_DEFAULT_MODEL = "deepseek/deepseek-v4-pro";
+export const OPENCODE_DEFAULT_MODEL = "deepseek/deepseek-v4-pro-0813";
 export const OPENCODE_PROVIDER_ID = "tokenhub";
 
 const OPENCODE_DEFAULT_MODELS: Record<string, { name: string }> = {
-  "deepseek/deepseek-v4-pro": { name: "DeepSeek V4 Pro" },
+  "deepseek/deepseek-v4-pro-0813": { name: "DeepSeek V4 Pro (0813)" },
   "qwen/qwen3.8-flash": { name: "Qwen3.8 Flash" },
   "qwen/qwen3.8-max": { name: "Qwen3.8 Max" },
+  "deepseek/deepseek-v4.1-flash-1214": { name: "DeepSeek V4.1 Flash (1214)" },
   "deepseek/deepseek-v4.1-flash-1017": { name: "DeepSeek V4.1 Flash" },
   "qwen/qwen3-coder-flash": { name: "Qwen3 Coder Flash" },
 };

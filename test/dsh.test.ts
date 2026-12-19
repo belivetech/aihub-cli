@@ -53,6 +53,10 @@ describe("dsh adapter (DeepSeek Harness)", () => {
     expect(content).toContain("apiKeyEnv: BELIVE_TOKENHUB_API_KEY");
     expect(content).toContain("supportsDeveloperRole: false");
     expect(content).toContain(`model: ${DSH_DEFAULT_MODEL}`);
+    expect(content).toContain("id: deepseek/deepseek-v4-pro-0813");
+    expect(content).toContain("id: deepseek/deepseek-v4.1-flash-1214");
+    expect(content).toContain("contextWindow: 1048576");
+    expect(content).not.toContain("id: deepseek/deepseek-v4-pro\n");
     expect(content).not.toContain("sk-tokenhub-dsh-secret-111");
   });
 

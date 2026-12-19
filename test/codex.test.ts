@@ -267,4 +267,31 @@ describe("codex adapter", () => {
     expect(rendered).not.toMatch(/^model\s*=/m);
     expect(rendered).not.toMatch(/^model_reasoning_effort\s*=/m);
   });
+
+  it("does not suppress -m when caller passes -c=model_reasoning_effort=...", () => {
+    const aihubHome = path.join(makeTempDir(), ".aihub");
+    const target = resolveTargetEnv({}, {});
+
+    const withEffortOnly = buildCodexInvocation({
+      aihubHome,
+      target,
+      apiKey: "sk-tokenhub-effort-1",
+      model: "openai/gpt-6.3-astra",
+      parentEnv: {},
+      forwardedArgs: ["-c=model_reasoning_effort=high", "exec", "hi"],
+    });
+    expect(withEffortOnly.args).toContain("-m");
+    expect(withEffortOnly.args).toContain("openai/gpt-6.3-astra");
+    expect(withEffortOnly.args).not.toContain('model_reasoning_effort="low"');
+
+    const withExplicitModel = buildCodexInvocation({
+      aihubHome,
+      target,
+      apiKey: "sk-tokenhub-effort-1",
+      model: "openai/gpt-6.3-astra",
+      parentEnv: {},
+      forwardedArgs: ["-c=model=openai/gpt-6.2-sol", "exec", "hi"],
+    });
+    expect(withExplicitModel.args).not.toContain("-m");
+  });
 });

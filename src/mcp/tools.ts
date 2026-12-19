@@ -363,6 +363,8 @@ export async function executeMcpTool(
     const maxUsd = effectiveMaxUsd(args.max_usd, ctx.maxUsd);
     const { model, effort } = parseModelWithEffort(args.model);
     const modelInfo = await resolveCatalogueModel(ctx, model, signal, deadlineMs);
+    const effectiveEffort =
+      effort && modelInfo.supportsReasoningEffort === false ? undefined : effort;
 
     // Redact all caller-supplied text before outbound inference.
     const cleanTask = scrubFlowOutput(args.task, [ctx.apiKey]);
@@ -373,7 +375,7 @@ export async function executeMcpTool(
       apiOrigin: ctx.apiOrigin,
       apiKey: ctx.apiKey,
       model,
-      effort,
+      effort: effectiveEffort,
       pricing: modelInfo.pricing,
       stage: "mcp_review_plan",
       round,
@@ -406,7 +408,7 @@ export async function executeMcpTool(
         issue: scrubFlowOutput(f.issue, [ctx.apiKey]),
         ...(f.suggestion ? { suggestion: scrubFlowOutput(f.suggestion, [ctx.apiKey]) } : {}),
       })),
-      model: effort ? `${model}@${effort}` : model,
+      model: effectiveEffort ? `${model}@${effectiveEffort}` : model,
       usage: {
         prompt_tokens: result.cost.promptTokens,
         completion_tokens: result.cost.completionTokens,
@@ -546,6 +548,9 @@ export async function executeMcpTool(
     }
 
     const modelInfo = await resolveCatalogueModel(ctx, model, signal, deadlineMs);
+    const effectiveEffort =
+      effort && modelInfo.supportsReasoningEffort === false ? undefined : effort;
+    const effectiveModelLabel = effectiveEffort ? `${model}@${effectiveEffort}` : model;
 
     // Filter tracked comparison diff via shared NUL-delimited fail-closed filter + confined untracked excerpts.
     const filteredDiff = await buildFilteredComparisonDiff(
@@ -585,7 +590,7 @@ export async function executeMcpTool(
       apiOrigin: ctx.apiOrigin,
       apiKey: ctx.apiKey,
       model,
-      effort,
+      effort: effectiveEffort,
       pricing: modelInfo.pricing,
       stage: "mcp_verify_diff",
       round: 1,
@@ -722,7 +727,7 @@ export async function executeMcpTool(
       })),
       unverified_reasons: unverifiedReasons,
       forced_fail_reasons: forcedFailReasons,
-      model: modelLabel,
+      model: effectiveModelLabel,
       usage: {
         prompt_tokens: result.cost.promptTokens,
         completion_tokens: result.cost.completionTokens,
