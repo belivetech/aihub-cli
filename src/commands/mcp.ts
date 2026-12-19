@@ -77,13 +77,7 @@ export function parseMcpArgs(args: readonly string[]): ParsedMcpArgs {
     const a = args[i]!;
     if (a === "-h" || a === "--help") {
       parsed.help = true;
-      if (parsed.cwd !== undefined && parsed.root !== undefined) {
-    throw new Error(
-      "Cannot combine --cwd and --root: use --cwd to pin one worktree or --root to allow nested worktrees under a workspace root.",
-    );
-  }
-
-  return parsed;
+      return parsed;
     }
     if (a === "--cwd" || a.startsWith("--cwd=")) {
       [parsed.cwd, i] = takeFlag(args, i, "--cwd");

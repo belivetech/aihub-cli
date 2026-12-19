@@ -50,7 +50,7 @@ const BUILTIN_DISPLAY_DEFAULTS: Record<ConfigHarnessName, { model: string; effor
   claude: { model: "tiered (opus-5-5 / sonnet-5-5 / haiku-5-5 / fable-5-2)", effort: "(claude default)" },
   codex: { model: "openai/gpt-6.3-astra", effort: "low" },
   dsh: { model: "qwen/qwen3.8-flash", effort: "high" },
-  opencode: { model: "deepseek/deepseek-v4-pro", effort: "-" },
+  opencode: { model: "deepseek/deepseek-v4-pro-0813", effort: "-" },
   agy: { model: "gemini-4-argon-medium", effort: "medium" },
 };
 
@@ -76,7 +76,7 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
       // "effort": "high"
     },
     "opencode": {
-      // "model": "deepseek/deepseek-v4-pro"
+      // "model": "deepseek/deepseek-v4-pro-0813"
     },
     "agy": {
       // "model": "gemini-4-argon-medium",

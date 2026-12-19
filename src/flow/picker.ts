@@ -2,6 +2,7 @@ import { saveFlowDefaults } from "../config.js";
 import type { CatalogueModelInfo } from "./api-runner.js";
 import {
   AUTO_CLI_ORDER,
+  CLI_DEFAULT_ROLE,
   formatRoleSpec,
   parseRoleSpec,
   supportsReadOnlyCliStage,
@@ -41,13 +42,7 @@ export function modelFamilyOf(modelId: string): string {
   return lower;
 }
 
-const CLI_DEFAULT_MODEL: Record<FlowCliBackend, { model: string; effort?: string }> = {
-  codex: { model: "openai/gpt-6.3-astra", effort: "medium" },
-  claude: { model: "anthropic/claude-opus-5-5", effort: "medium" },
-  opencode: { model: "deepseek/deepseek-v4-pro" },
-  dsh: { model: "qwen/qwen3.8-flash", effort: "high" },
-  agy: { model: "gemini-4-argon-medium", effort: "medium" },
-};
+const CLI_DEFAULT_MODEL = CLI_DEFAULT_ROLE;
 
 export interface RunFlowPickerOptions {
   aihubHome: string;

@@ -355,4 +355,49 @@ describe("aihub doctor", () => {
     expect(okCode).toBe(0);
     expect(okLines.join("")).toContain("[OK] binary agy: 1.5.0");
   });
+
+  it("warns when saved config.jsonc references a retiring or missing model and skips agy client aliases", async () => {
+    const sb = makeSandbox();
+    const gw = await startTestGateway({
+      retiringModel: {
+        id: "openai/gpt-6.2-sol",
+        retiring_on: "2027-01-16",
+        replacement: "openai/gpt-6.3-astra",
+      },
+    });
+    fs.mkdirSync(sb.aihubHome, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(sb.aihubHome, "config.jsonc"),
+      JSON.stringify({
+        defaults: {
+          opencode: { model: "deepseek/retired-missing" },
+          agy: { model: "gemini-4-neon-medium" },
+        },
+        flow: {
+          reviewer: "api:openai/gpt-6.2-sol@medium",
+          planner: "agy:gemini-4-neon@medium",
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const lines: string[] = [];
+    const code = await runDoctor({
+      aihubHome: sb.aihubHome,
+      homeDir: sb.homeDir,
+      cwd: sb.cwd,
+      managedDirOverride: sb.managedDir,
+      target: resolveTargetEnv({ baseUrl: gw.origin }, {}),
+      env: { PATH: process.env.PATH, BELIVE_TOKENHUB_API_KEY: "sk-tokenhub-doc-cfg-1" },
+      smoke: false,
+      writeOut: (s) => lines.push(s),
+    });
+
+    const report = lines.join("");
+    expect(code).toBe(0);
+    expect(report).toContain("[WARN] config defaults.opencode.model missing from catalogue: deepseek/retired-missing");
+    expect(report).toContain("[WARN] config flow.reviewer retiring: openai/gpt-6.2-sol (retiring_on=2027-01-16 -> replacement: openai/gpt-6.3-astra)");
+    expect(report).not.toContain("defaults.agy.model");
+    expect(report).not.toContain("flow.planner");
+  });
 });

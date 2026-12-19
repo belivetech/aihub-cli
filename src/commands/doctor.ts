@@ -4,12 +4,14 @@ import path from "node:path";
 import { AGY_DEFAULT_WIRE_MODEL, checkAgySupport } from "../adapters/agy.js";
 import { CLAUDE_DEFAULT_TIERED_ROLES, inspectClaudeSettings } from "../adapters/claude.js";
 import { CODEX_DEFAULT_MODEL } from "../adapters/codex.js";
+import { loadUserConfig } from "../config.js";
 import {
   DEFAULT_CATALOGUE_MODELS,
   inspectCredentialState,
   resolveApiKey,
   type TargetEnv,
 } from "../credentials.js";
+import { parseRoleSpec } from "../flow/spec.js";
 import { scrubSecrets } from "../redact.js";
 
 export interface RunDoctorOptions {
@@ -291,6 +293,52 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<number> {
               : "";
           write(`[WARN] default model retiring: ${defaultId} (retiring_on=${entry.retiring_on}${repl})\n`);
         }
+      }
+
+      // Check models referenced in the user's saved config.jsonc (skip non-canonical agy aliases)
+      try {
+        const userCfg = loadUserConfig(opts.aihubHome);
+        const configuredRefs: Array<{ label: string; model: string }> = [];
+        for (const harness of ["claude", "codex", "dsh", "opencode", "agy"] as const) {
+          const m = userCfg.defaults[harness]?.model;
+          if (!m) continue;
+          if (harness === "agy" && !m.includes("/")) continue;
+          configuredRefs.push({ label: `defaults.${harness}.model`, model: m });
+        }
+        if (userCfg.flow) {
+          for (const field of ["planner", "reviewer", "implementer", "verifier"] as const) {
+            const raw = userCfg.flow[field];
+            if (!raw) continue;
+            try {
+              const spec = parseRoleSpec(raw);
+              if (spec.backend === "auto") continue;
+              if (spec.backend === "agy" && !spec.model.includes("/")) continue;
+              configuredRefs.push({ label: `flow.${field}`, model: spec.model });
+            } catch {
+              write(`[WARN] config flow.${field} could not be parsed: ${raw}\n`);
+            }
+          }
+        }
+        for (const ref of configuredRefs) {
+          const entry = byId.get(ref.model);
+          if (!entry) {
+            write(`[WARN] config ${ref.label} missing from catalogue: ${ref.model}\n`);
+            continue;
+          }
+          if (typeof entry.retiring_on === "string" && entry.retiring_on.length > 0) {
+            const repl =
+              typeof entry.replacement === "string" && entry.replacement.length > 0
+                ? ` -> replacement: ${entry.replacement}`
+                : "";
+            write(
+              `[WARN] config ${ref.label} retiring: ${ref.model} (retiring_on=${entry.retiring_on}${repl})\n`,
+            );
+          }
+        }
+      } catch (err) {
+        write(
+          `[WARN] config check skipped: ${err instanceof Error ? err.message : String(err)}\n`,
+        );
       }
     }
   } catch (err) {

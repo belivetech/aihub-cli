@@ -263,7 +263,7 @@ export const AUTO_CLI_ORDER: readonly FlowCliBackend[] = [
   "agy",
 ];
 
-const CLI_DEFAULT_ROLE: Record<FlowCliBackend, { model: string; effort?: string }> = {
+export const CLI_DEFAULT_ROLE: Record<FlowCliBackend, { model: string; effort?: string }> = {
   codex: { model: CODEX_DEFAULT_MODEL, effort: "medium" },
   claude: { model: CLAUDE_DEFAULT_TIERED_ROLES.sessionModel, effort: "medium" },
   opencode: { model: OPENCODE_DEFAULT_MODEL },

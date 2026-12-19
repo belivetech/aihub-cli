@@ -711,4 +711,74 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
       /not allowed: workspace and comparison base are pinned/,
     );
   });
+
+  it("omits reasoning_effort when a model declares no reasoning_effort support", async () => {
+    const repo = mkTmp("aihub-mcp-noeffort-");
+    initRepo(repo);
+    let capturedBody: Record<string, unknown> | undefined;
+
+    const srv = http.createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/api/v1/models") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: "acme/no-effort-model",
+                supported_parameters: ["tools"],
+                pricing: { prompt: "0.000001", completion: "0.000002" },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.method === "POST" && req.url === "/api/v1/chat/completions") {
+        const chunks: Buffer[] = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          capturedBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: JSON.stringify({ verdict: "approve", summary: "ok", findings: [] }),
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 5 },
+            }),
+          );
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    servers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const addr = srv.address() as { port: number };
+    const ws = await resolvePinnedWorkspace(repo);
+    const ctx: McpRuntimeContext = {
+      workspace: ws,
+      apiOrigin: `http://127.0.0.1:${addr.port}`,
+      apiKey: "sk-tokenhub-test-key",
+      maxUsd: 3.0,
+      maxTurns: 4,
+      timeoutMs: 10_000,
+    };
+
+    const out = await executeMcpTool(ctx, "aihub_review_plan", {
+      model: "acme/no-effort-model@high",
+      task: "Check thing",
+      plan_md: "## Scope\n- check",
+    });
+
+    expect(capturedBody).toBeDefined();
+    expect(capturedBody).not.toHaveProperty("reasoning_effort");
+    expect(out.model).toBe("acme/no-effort-model");
+    expect(out.verdict).toBe("approve");
+  });
 });

@@ -150,7 +150,12 @@ function callerHasModelArg(args: readonly string[]): boolean {
     if (arg === "-m" || arg === "--model" || arg.startsWith("-m=") || arg.startsWith("--model=")) {
       return true;
     }
-    if (arg.startsWith("-c=") && arg.includes("model")) return true;
+    if (
+      (arg.startsWith("-c=") || arg.startsWith("--config=")) &&
+      /^\s*model\s*=/.test(arg.slice(arg.indexOf("=") + 1))
+    ) {
+      return true;
+    }
   }
   for (let i = 0; i < args.length - 1; i++) {
     if (args[i] === "--") break;
