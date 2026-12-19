@@ -715,7 +715,8 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
   it("omits reasoning_effort when a model declares no reasoning_effort support", async () => {
     const repo = mkTmp("aihub-mcp-noeffort-");
     initRepo(repo);
-    let capturedBody: Record<string, unknown> | undefined;
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 2;\n");
+    const capturedBodies: Array<Record<string, unknown>> = [];
 
     const srv = http.createServer((req, res) => {
       if (req.method === "GET" && req.url === "/api/v1/models") {
@@ -737,7 +738,9 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
         const chunks: Buffer[] = [];
         req.on("data", (c) => chunks.push(c));
         req.on("end", () => {
-          capturedBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+          capturedBodies.push(parsed);
+          const isVerify = capturedBodies.length === 2;
           res.writeHead(200, { "content-type": "application/json" });
           res.end(
             JSON.stringify({
@@ -745,7 +748,16 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
                 {
                   message: {
                     role: "assistant",
-                    content: JSON.stringify({ verdict: "approve", summary: "ok", findings: [] }),
+                    content: JSON.stringify(
+                      isVerify
+                        ? {
+                            verdict: "pass",
+                            summary: "ok",
+                            criteria: [{ criterion: "AC1: works", status: "pass", evidence: "app.ts" }],
+                            findings: [],
+                          }
+                        : { verdict: "approve", summary: "ok", findings: [] },
+                    ),
                   },
                 },
               ],
@@ -770,15 +782,33 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
       timeoutMs: 10_000,
     };
 
-    const out = await executeMcpTool(ctx, "aihub_review_plan", {
+    const reviewOut = await executeMcpTool(ctx, "aihub_review_plan", {
       model: "acme/no-effort-model@high",
       task: "Check thing",
       plan_md: "## Scope\n- check",
     });
+    expect(reviewOut.model).toBe("acme/no-effort-model");
+    expect(reviewOut.verdict).toBe("approve");
 
-    expect(capturedBody).toBeDefined();
-    expect(capturedBody).not.toHaveProperty("reasoning_effort");
-    expect(out.model).toBe("acme/no-effort-model");
-    expect(out.verdict).toBe("approve");
+    const snap = await executeMcpTool(ctx, "aihub_diff_snapshot", {});
+    const verifyOut = await executeMcpTool(ctx, "aihub_verify_diff", {
+      model: "acme/no-effort-model@high",
+      plan_md: "## Acceptance Criteria\n- AC1: works\n## Verification Commands\n- echo ok",
+      command_results: [
+        {
+          cmd: "echo ok",
+          exit_code: 0,
+          output: "ok",
+          before_diff_sha256: snap.diff_sha256,
+          after_diff_sha256: snap.diff_sha256,
+        },
+      ],
+    });
+    expect(verifyOut.model).toBe("acme/no-effort-model");
+    expect(verifyOut.verdict).toBe("pass");
+    expect(capturedBodies).toHaveLength(2);
+    for (const body of capturedBodies) {
+      expect(body).not.toHaveProperty("reasoning_effort");
+    }
   });
 });

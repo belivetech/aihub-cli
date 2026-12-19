@@ -113,7 +113,7 @@ You can change any role in three ways (precedence per role: **CLI flag > saved `
    ```bash
    aihub config set flow.preset thorough
    aihub config set flow.planner api:anthropic/claude-opus-5-5@high
-   aihub config set flow.reviewer api:deepseek/deepseek-v4-pro
+   aihub config set flow.reviewer api:deepseek/deepseek-v4-pro-0813
    aihub config set flow.implementer codex:openai/gpt-6.3-astra@high
    aihub config set flow.verifier api:google/gemini-4-hydrogen@medium
    aihub config show                 # inspect active defaults
@@ -123,7 +123,7 @@ You can change any role in three ways (precedence per role: **CLI flag > saved `
    ```bash
    aihub flow "Add CSV export" \
      --planner api:anthropic/claude-opus-5-5@medium \
-     --reviewer api:deepseek/deepseek-v4-pro \
+     --reviewer api:deepseek/deepseek-v4-pro-0813 \
      --implementer claude:anthropic/claude-sonnet-5-5@high \
      --verifier api:qwen/qwen3.8-max
    ```

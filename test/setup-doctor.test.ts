@@ -370,11 +370,13 @@ describe("aihub doctor", () => {
       path.join(sb.aihubHome, "config.jsonc"),
       JSON.stringify({
         defaults: {
-          opencode: { model: "deepseek/retired-missing" },
+          opencode: { model: "tokenhub/deepseek/deepseek-v4-pro-0813" },
+          dsh: { model: "deepseek/retired-missing" },
           agy: { model: "gemini-4-neon-medium" },
         },
         flow: {
           reviewer: "api:openai/gpt-6.2-sol@medium",
+          implementer: "opencode:tokenhub/deepseek/deepseek-v4-pro-0813",
           planner: "agy:gemini-4-neon@medium",
         },
       }),
@@ -395,8 +397,10 @@ describe("aihub doctor", () => {
 
     const report = lines.join("");
     expect(code).toBe(0);
-    expect(report).toContain("[WARN] config defaults.opencode.model missing from catalogue: deepseek/retired-missing");
+    expect(report).toContain("[WARN] config defaults.dsh.model missing from catalogue: deepseek/retired-missing");
     expect(report).toContain("[WARN] config flow.reviewer retiring: openai/gpt-6.2-sol (retiring_on=2027-01-16 -> replacement: openai/gpt-6.3-astra)");
+    expect(report).not.toContain("defaults.opencode.model");
+    expect(report).not.toContain("flow.implementer");
     expect(report).not.toContain("defaults.agy.model");
     expect(report).not.toContain("flow.planner");
   });

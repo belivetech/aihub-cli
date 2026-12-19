@@ -47,6 +47,8 @@ export const DEFAULT_CATALOGUE_MODELS = [
   "openai/gpt-6.3-astra",
   "openai/gpt-6.2-sol",
   "google/gemini-4-argon",
+  "qwen/qwen3.8-flash",
+  "deepseek/deepseek-v4-pro-0813",
 ] as const;
 
 export function assertSupportedPlatform(platform: NodeJS.Platform = process.platform): void {

@@ -298,12 +298,19 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<number> {
       // Check models referenced in the user's saved config.jsonc (skip non-canonical agy aliases)
       try {
         const userCfg = loadUserConfig(opts.aihubHome);
+        const normalizeModelForCatalogue = (backend: string, model: string): string =>
+          backend === "opencode" && model.startsWith("tokenhub/")
+            ? model.slice("tokenhub/".length)
+            : model;
         const configuredRefs: Array<{ label: string; model: string }> = [];
         for (const harness of ["claude", "codex", "dsh", "opencode", "agy"] as const) {
           const m = userCfg.defaults[harness]?.model;
           if (!m) continue;
           if (harness === "agy" && !m.includes("/")) continue;
-          configuredRefs.push({ label: `defaults.${harness}.model`, model: m });
+          configuredRefs.push({
+            label: `defaults.${harness}.model`,
+            model: normalizeModelForCatalogue(harness, m),
+          });
         }
         if (userCfg.flow) {
           for (const field of ["planner", "reviewer", "implementer", "verifier"] as const) {
@@ -313,7 +320,10 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<number> {
               const spec = parseRoleSpec(raw);
               if (spec.backend === "auto") continue;
               if (spec.backend === "agy" && !spec.model.includes("/")) continue;
-              configuredRefs.push({ label: `flow.${field}`, model: spec.model });
+              configuredRefs.push({
+                label: `flow.${field}`,
+                model: normalizeModelForCatalogue(spec.backend, spec.model),
+              });
             } catch {
               write(`[WARN] config flow.${field} could not be parsed: ${raw}\n`);
             }
