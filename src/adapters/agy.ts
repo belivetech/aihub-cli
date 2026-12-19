@@ -8,7 +8,7 @@ export const AGY_DEFAULT_CLIENT_MODEL = "gemini-4-argon-medium";
 export const AGY_DEFAULT_BASE_MODEL = "gemini-4-argon";
 export const AGY_DEFAULT_WIRE_MODEL = "google/gemini-4-argon";
 
-const AGY_EFFORT_SUFFIX_RE = /^(.+)-(none|low|medium|high|xhigh|max)$/;
+const AGY_EFFORT_SUFFIX_RE = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/;
 
 /**
  * Normalizes a canonical AI Hub Google catalogue ID (`google/gemini-4-neon`) or

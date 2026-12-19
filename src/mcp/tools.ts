@@ -120,7 +120,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       properties: {
         model: {
           type: "string",
-          description: "Canonical AI Hub model ID with optional @effort suffix (e.g. google/gemini-4-hydrogen@medium).",
+          description: "Canonical AI Hub model ID with optional @effort suffix (e.g. google/gemini-helium@medium).",
         },
         plan_md: { type: "string", description: "Approved plan Markdown containing ## Acceptance Criteria and ## Verification Commands." },
         required_checks_override: {

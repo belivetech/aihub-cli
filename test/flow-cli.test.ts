@@ -74,6 +74,16 @@ const MOCK_CATALOGUE = new Map<string, CatalogueModelInfo>([
     },
   ],
   [
+    "google/gemini-helium",
+    {
+      id: "google/gemini-helium",
+      supportsTools: true,
+      supportsReasoningEffort: true,
+      retiringOn: null,
+      pricing: { promptPerToken: 0.0000015, completionPerToken: 0.0000075 },
+    },
+  ],
+  [
     "example/no-tools-model",
     {
       id: "example/no-tools-model",
@@ -103,7 +113,7 @@ describe("aihub flow CLI command & preflight", () => {
     const presetsOut = out.join("");
     expect(presetsOut).toContain("balanced");
     expect(presetsOut).toContain("thorough");
-    expect(presetsOut).toContain("google/gemini-4-hydrogen@medium");
+    expect(presetsOut).toContain("google/gemini-helium@medium");
     expect(presetsOut).toContain("anthropic/claude-fable-5-2@high");
     expect(presetsOut).not.toContain("gemini-4-carbon");
   });

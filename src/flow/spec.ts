@@ -279,17 +279,20 @@ export interface SavedCliDefaults {
 const VALID_BACKENDS = new Set<FlowBackend>(["api", "claude", "codex", "agy", "dsh", "opencode"]);
 const VALID_CLAUDE_EFFORTS = new Set(["low", "medium", "high", "max"]);
 const VALID_STD_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
+// The api backend sends reasoning_effort to AI Hub as given; "minimal" is accepted there (Gemini Helium) and refused
+// by AI Hub with a clear message on a model that lacks it.
+const VALID_API_EFFORTS = new Set(["minimal", ...VALID_STD_EFFORTS]);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 export const BUILTIN_PRESETS: Record<FlowPresetName, FlowPreset> = {
   balanced: {
     name: "balanced",
     description:
-      "Medium-effort stack: Claude Opus plans, GPT-6.3 Astra reviews, installed aihub CLI builds (medium / config.jsonc), Gemini 4 Hydrogen verifies",
+      "Medium-effort stack: Claude Opus plans, GPT-6.3 Astra reviews, installed aihub CLI builds (medium / config.jsonc), Gemini Helium verifies",
     planner: { backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" },
     reviewer: { backend: "api", model: "openai/gpt-6.3-astra", effort: "medium" },
     implementer: { backend: "auto" },
-    verifier: { backend: "api", model: "google/gemini-4-hydrogen", effort: "medium" },
+    verifier: { backend: "api", model: "google/gemini-helium", effort: "medium" },
   },
   thorough: {
     name: "thorough",
@@ -320,6 +323,12 @@ function validateEffortForBackend(backend: FlowBackend | "auto", effort: string)
   if (backend === "claude") {
     if (!VALID_CLAUDE_EFFORTS.has(effort)) {
       throw new Error(`Invalid effort "${effort}" for claude. Expected: low, medium, high, max.`);
+    }
+    return;
+  }
+  if (backend === "api") {
+    if (!VALID_API_EFFORTS.has(effort)) {
+      throw new Error(`Invalid effort "${effort}" for api. Expected: minimal, low, medium, high, xhigh.`);
     }
     return;
   }

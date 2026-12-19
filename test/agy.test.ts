@@ -347,6 +347,8 @@ describe("agy adapter (requires agy >= 1.5, session --settings on real HOME)", (
     expect(normalizeAgyCatalogueId("google/gemini-4-neon")).toBe("google/gemini-4-neon");
     expect(normalizeAgyCatalogueId("gemini-4-neon-medium")).toBe("google/gemini-4-neon");
     expect(normalizeAgyCatalogueId("gemini-4-argon")).toBe("google/gemini-4-argon");
+    expect(normalizeAgyCatalogueId("gemini-helium-minimal")).toBe("google/gemini-helium");
+    expect(normalizeAgyCatalogueId("gemini-helium-xhigh")).toBe("google/gemini-helium");
     expect(normalizeAgyCatalogueId("custom-local-model")).toBeNull();
 
     // explicitModel does not inject --model on subcommands, --help, or when caller already passed --model

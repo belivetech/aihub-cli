@@ -75,7 +75,7 @@ Notes & boundaries:
   - 'aihub codex' uses an isolated static CODEX_HOME (~/.aihub/codex/<env>) and does not read ~/.codex.
   - 'aihub dsh' uses an isolated DSH_HOME (~/.aihub/dsh/<env>) with cordis.patch.yml and unsets DEEPSEEK_API_KEY so web-search plugins never leak keys.
   - 'aihub opencode' injects runtime OPENCODE_CONFIG_CONTENT without modifying opencode.json or ~/.config/opencode.
-  - 'aihub agy' (experimental, requires agy >= 1.5) shares ~/.gemini/antigravity-cli using session-only 'agy --settings'. AI Hub serves Gemini 4 Argon, Hydrogen, Neon, 3.8/3.7/3.5 Flash, and 3.1 Pro (check 'aihub models gemini' for the live list).
+  - 'aihub agy' (experimental, requires agy >= 1.5) shares ~/.gemini/antigravity-cli using session-only 'agy --settings'. AI Hub serves Gemini Helium, Gemini 4 Argon, Hydrogen, Neon, 3.8/3.7/3.5 Flash, and 3.1 Pro (check 'aihub models gemini' for the live list).
 `;
 
 export interface RunCliDeps {
