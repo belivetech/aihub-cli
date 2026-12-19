@@ -53,12 +53,21 @@ describe("flow spec: role parsing & presets", () => {
     expect(() => parseRoleSpec("api:model with spaces")).toThrow(/whitespace/i);
   });
 
-  it("exposes live-verified balanced (medium) and thorough (high) presets using gemini-4-hydrogen", () => {
+  it("accepts minimal effort only on api roles", () => {
+    expect(parseRoleSpec("api:google/gemini-helium@minimal")).toEqual({
+      backend: "api", model: "google/gemini-helium", effort: "minimal",
+    });
+    expect(() => parseRoleSpec("codex:openai/gpt-6.3-astra@minimal")).toThrow(/effort/i);
+    expect(() => parseRoleSpec("claude:anthropic/claude-sonnet-5-5@minimal")).toThrow(/effort/i);
+    expect(() => parseRoleSpec("agy:gemini-helium@minimal")).toThrow(/effort/i);
+  });
+
+  it("exposes live-verified balanced (medium) and thorough (high) presets using gemini-helium", () => {
     expect(Object.keys(BUILTIN_PRESETS).sort()).toEqual(["balanced", "thorough"]);
     const balanced = getPreset("balanced");
     expect(balanced.planner).toEqual({ backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" });
     expect(balanced.reviewer).toEqual({ backend: "api", model: "openai/gpt-6.3-astra", effort: "medium" });
-    expect(balanced.verifier).toEqual({ backend: "api", model: "google/gemini-4-hydrogen", effort: "medium" });
+    expect(balanced.verifier).toEqual({ backend: "api", model: "google/gemini-helium", effort: "medium" });
     expect(balanced.implementer).toEqual({ backend: "auto" });
 
     const thorough = getPreset("thorough");

@@ -99,7 +99,7 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
   //   "planner": "api:anthropic/claude-opus-5-5@medium",
   //   "reviewer": "api:openai/gpt-6.3-astra@medium",
   //   "implementer": "auto",
-  //   "verifier": "api:google/gemini-4-hydrogen@medium",
+  //   "verifier": "api:google/gemini-helium@medium",
   //   // Optional explicit read-only MCP allowlist for CLI planner/reviewer/verifier stages (MCP is disabled by default):
   //   // "readOnlyMcp": {
   //   //   "atlassian": ["getJiraIssue", "searchJiraIssuesUsingJql"]
@@ -108,7 +108,7 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
   // Optional default models for 'aihub mcp' (used when tool calls omit 'model'; per-call 'model' still overrides)
   // "mcp": {
   //   "reviewer": "openai/gpt-6.3-astra@medium",
-  //   "verifier": "google/gemini-4-hydrogen@medium"
+  //   "verifier": "google/gemini-helium@medium"
   // }
 }
 `;

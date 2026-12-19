@@ -95,7 +95,7 @@ aihub flow resume --last
 
 | Preset | Planner (`api:`) | Reviewer (`api:`) | Implementer (`auto` via `aihub` adapter) | Verifier (`api:`) |
 | --- | --- | --- | --- | --- |
-| `balanced` *(default)* | `anthropic/claude-opus-5-5@medium` | `openai/gpt-6.3-astra@medium` | `auto` (`medium` default; inherits `config.jsonc`) | `google/gemini-4-hydrogen@medium` |
+| `balanced` *(default)* | `anthropic/claude-opus-5-5@medium` | `openai/gpt-6.3-astra@medium` | `auto` (`medium` default; inherits `config.jsonc`) | `google/gemini-helium@medium` |
 | `thorough` | `anthropic/claude-opus-5-5@high` | `openai/gpt-6.3-astra@high` | `auto@high` (`high` forced) | `anthropic/claude-fable-5-2@high` |
 
 - **How `auto` works:** `auto` scans `PATH` in priority order (`codex` → `claude` → `opencode` → `dsh` → `agy`), picks the first installed CLI, and launches it **through `aihub`'s own adapter** (for example `aihub codex` with isolated `CODEX_HOME=~/.aihub/codex/prod`, or `aihub claude` / `aihub agy`) routed to BeLive AI Hub using your AI Hub key — never your personal vendor login. On `balanced` (`auto`), it inherits your saved `defaults.<cli>.model` and `defaults.<cli>.effort` from `~/.aihub/config.jsonc` (falling back to `medium` on `codex`/`claude`/`agy`). On `thorough` (`auto@high`), `high` effort is forced while still inheriting any saved model for that CLI.
@@ -115,7 +115,7 @@ You can change any role in three ways (precedence per role: **CLI flag > saved `
    aihub config set flow.planner api:anthropic/claude-opus-5-5@high
    aihub config set flow.reviewer api:deepseek/deepseek-v4-pro-0813
    aihub config set flow.implementer codex:openai/gpt-6.3-astra@high
-   aihub config set flow.verifier api:google/gemini-4-hydrogen@medium
+   aihub config set flow.verifier api:google/gemini-helium@medium
    aihub config show                 # inspect active defaults
    aihub config unset flow.verifier  # revert one role back to preset
    ```
@@ -128,7 +128,7 @@ You can change any role in three ways (precedence per role: **CLI flag > saved `
      --verifier api:qwen/qwen3.8-max
    ```
 
-- **Role spec syntax & mixed CLI/API roles (`v0.7.0`):** `planner`, `reviewer`, and `verifier` each accept either `api:<author/slug>[@<effort>]` (built-in read-only AI Hub Chat Completions loop) or a read-only CLI backend (`codex:<model>[@<effort>]`, `claude:<model>[@<effort>]`, `agy:<model>[@<effort>]`) so a stage can use repository `.agents/skills/` and allowlisted read-only MCP servers (such as Jira) while keeping other stages on `api:` models. `dsh`, `opencode`, and `auto` are implementer-only. `implementer` uses `auto`, `auto@<effort>`, or `<cli>:<model>[@<effort>]` (`claude` accepts `low|medium|high|max`; `opencode` does not take `@<effort>`).
+- **Role spec syntax & mixed CLI/API roles (`v0.7.0`):** `planner`, `reviewer`, and `verifier` each accept either `api:<author/slug>[@<effort>]` (built-in read-only AI Hub Chat Completions loop) or a read-only CLI backend (`codex:<model>[@<effort>]`, `claude:<model>[@<effort>]`, `agy:<model>[@<effort>]`) so a stage can use repository `.agents/skills/` and allowlisted read-only MCP servers (such as Jira) while keeping other stages on `api:` models. `dsh`, `opencode`, and `auto` are implementer-only. `implementer` uses `auto`, `auto@<effort>`, or `<cli>:<model>[@<effort>]` (`claude` accepts `low|medium|high|max`; `api:` also accepts `minimal`, for models that support it such as `google/gemini-helium`; `opencode` does not take `@<effort>`).
 - **Read-only CLI isolation & default-off MCP (`--ro-mcp` / `flow.readOnlyMcp`):** Read-only CLI stages disable MCP by default. To expose specific read-only MCP tools (for example `--ro-mcp atlassian:getJiraIssue,searchJiraIssuesUsingJql` or `"flow": { "readOnlyMcp": { "atlassian": ["getJiraIssue"] } }` in `~/.aihub/config.jsonc`; CLI `--ro-mcp` overrides config for that run):
   - **`codex`:** runs in an ephemeral private `0700` `CODEX_HOME` (`0600` `config.toml`) with `sandbox_mode = "read-only"`, `trust_level = "untrusted"` for the repo (ignoring `.codex/config.toml` and `.codex/hooks.json`), `hooks`/`plugins`/`apps`/`skill_mcp_dependency_install` disabled, and complete trusted `[mcp_servers.<name>]` blocks copied verbatim from `~/.aihub/codex/prod/config.toml` (with `enabled_tools` set inside the `0600` file; zero credentials in process arguments).
   - **`claude`:** runs `-p --permission-mode dontAsk --permission-prompts none --setting-sources "" --tools "Read,Glob,Grep" --disallowedTools "Edit,Write,NotebookEdit,Bash,Agent" --strict-mcp-config`, copying only allowlisted user servers from `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`; never repo `.mcp.json`) into a `0600` temp file and explicitly allowlisting only `mcp__<server>__<tool>` in `--allowedTools`.
@@ -159,7 +159,7 @@ aihub mcp [--cwd /path/to/worktree | --root /path/to/workspace] [--base-ref orig
 | `aihub_review_plan` | Yes (AI Hub API) | Reviews `plan_md` against the pinned worktree using an explicit AI Hub model (`<model>[@effort]`, or saved `mcp.reviewer`) and read-only repo tools; returns `{ verdict, summary, findings, model, usage, turns, elapsed_ms }`. |
 | `aihub_verify_diff` | Yes (AI Hub API) | Verifies the filtered comparison diff and fresh `command_results` against `plan_md`'s `## Acceptance Criteria` and `## Verification Commands` using an explicit AI Hub model (`<model>[@effort]`, or saved `mcp.verifier`); returns `pass`, `fail`, or `unverified` with `unverified_reasons` and `forced_fail_reasons`. |
 
-Optional MCP defaults can be saved in `~/.aihub/config.jsonc` (`aihub config set mcp.reviewer openai/gpt-6.3-astra@medium` and `aihub config set mcp.verifier google/gemini-4-hydrogen@medium`); per-call `model` always overrides.
+Optional MCP defaults can be saved in `~/.aihub/config.jsonc` (`aihub config set mcp.reviewer openai/gpt-6.3-astra@medium` and `aihub config set mcp.verifier google/gemini-helium@medium`); per-call `model` always overrides.
 
 ### Manual registration (pilot)
 
@@ -209,7 +209,7 @@ tool_timeout_sec = 330
 | `aihub codex` | Static per-env `CODEX_HOME=~/.aihub/codex/<env>` + `-m` / `-c` launch flags | **No** — does not read `~/.codex` | Concurrent-safe across sessions with different `--model` / `--effort` flags. Pass ad-hoc Codex config via `-c key=value`. |
 | `aihub dsh` | Static per-env `DSH_HOME=~/.aihub/dsh/<env>` (`cordis.patch.yml`) + per-launch `0600` `--patch` override for `--model`/`--effort` | **No** — does not read `~/.deepseek-harness` | Defaults to `dsh tui` (pass `headless`, `web`, or `--profile <name>` to pick another profile). Unsets `DEEPSEEK_API_KEY` so `dsh-web-search-deepseek` never leaks keys to `api.deepseek.com`. |
 | `aihub opencode` | Runtime `OPENCODE_CONFIG_CONTENT` JSON override referencing `{env:BELIVE_TOKENHUB_API_KEY}` | **Yes** — preserves `~/.config/opencode` and project `opencode.json` without editing them | Routes `tokenhub/<author/slug>` through `@ai-sdk/openai-compatible` over `/api/v1/chat/completions`; never writes raw keys to disk or config JSON. |
-| `aihub agy` *(experimental)* | Session `--settings '{"modelProvider":"gemini","customModelsConfig":{}}'` on real `HOME` (requires `agy >= 1.5`, merged with any caller `--settings`) | **Yes** — shares `~/.gemini/antigravity-cli` (settings, key bindings, history) | Experimental; requires `agy >= 1.5.0`. Session `--settings` is never persisted; file-sourced `--settings` uses a private per-launch `0600` file removed at child exit. AI Hub serves Gemini 4 Argon, Hydrogen, Neon, 3.8/3.7/3.5 Flash, and 3.1 Pro (check `aihub models gemini` for the live list). |
+| `aihub agy` *(experimental)* | Session `--settings '{"modelProvider":"gemini","customModelsConfig":{}}'` on real `HOME` (requires `agy >= 1.5`, merged with any caller `--settings`) | **Yes** — shares `~/.gemini/antigravity-cli` (settings, key bindings, history) | Experimental; requires `agy >= 1.5.0`. Session `--settings` is never persisted; file-sourced `--settings` uses a private per-launch `0600` file removed at child exit. AI Hub serves Gemini Helium, Gemini 4 Argon, Hydrogen, Neon, 3.8/3.7/3.5 Flash, and 3.1 Pro (check `aihub models gemini` for the live list). |
 
 - **Child environment boundary:** Wrapped harnesses inherit the resolved key in their process environment (`ANTHROPIC_AUTH_TOKEN`, `BELIVE_TOKENHUB_API_KEY`, `GEMINI_API_KEY`), so shell commands or local MCP servers run by the agent can read it. Always use a dedicated workspace key with a spend cap.
 - **Custom `--base-url` / `AIHUB_BASE_URL`:** Stored keys in `~/.aihub/credentials.json` are never sent to a custom gateway origin; export `BELIVE_TOKENHUB_API_KEY` when targeting a non-default origin.
