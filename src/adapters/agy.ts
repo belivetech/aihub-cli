@@ -494,10 +494,14 @@ export function buildAgyInvocation(opts: BuildAgyInvocationOptions): AgyInvocati
   const hasEffectiveEffort = callerHasEffort || Boolean(explicitEffort);
   const defaultArgonModel = hasEffectiveEffort ? AGY_DEFAULT_BASE_MODEL : AGY_DEFAULT_CLIENT_MODEL;
   if (explicitModel) {
-    const resolved = resolveAgyModelAndEffort(explicitModel, explicitEffort, callerHasEffort);
-    args.push("--model", resolved.modelArg);
-    if (resolved.effortArg && !callerHasHelpOrVersion && !isSubcommand) {
-      args.push("--effort", resolved.effortArg);
+    if (!callerHasHelpOrVersion && !isSubcommand) {
+      const resolved = resolveAgyModelAndEffort(explicitModel, explicitEffort, callerHasEffort);
+      if (!callerHasModel && !callerSetModelInSettings) {
+        args.push("--model", resolved.modelArg);
+      }
+      if (resolved.effortArg) {
+        args.push("--effort", resolved.effortArg);
+      }
     }
   } else {
     if (!callerHasModel && !callerSetModelInSettings && !callerHasHelpOrVersion && !isSubcommand) {

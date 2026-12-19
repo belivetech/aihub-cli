@@ -268,7 +268,7 @@ describe("aihub models", () => {
               {
                 id: "kling/video-gen",
                 name: "Kling Video",
-                pricing: {},
+                pricing: { prompt: "   ", completion: false },
                 supported_parameters: [],
               },
             ],
@@ -326,6 +326,16 @@ describe("aihub models", () => {
       ).toBe(0);
       const activeTools = JSON.parse(activeToolsOut.join("")) as Array<{ id: string }>;
       expect(activeTools.map((m) => m.id)).toEqual(["qwen/qwen3.8-flash"]);
+
+      const klingOut: string[] = [];
+      expect(
+        await runCli(["models", "--family", "kling", "--base-url", origin, "--json"], {
+          env: {},
+          writeStdout: (s) => klingOut.push(s),
+        }),
+      ).toBe(0);
+      const klingParsed = JSON.parse(klingOut.join("")) as Array<{ id: string; pricing?: unknown }>;
+      expect(klingParsed[0]?.pricing).toBeUndefined();
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

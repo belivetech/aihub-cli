@@ -890,5 +890,15 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
     });
     expect(usedOverride.model).toBe("acme/override-reviewer@low");
     expect(seenModels).toEqual(["acme/default-reviewer", "acme/override-reviewer"]);
+
+    for (const badModel of ["", "   ", null, 123]) {
+      await expect(
+        executeMcpTool(ctx, "aihub_review_plan", {
+          model: badModel,
+          task: "Check",
+          plan_md: "## Scope\n- ok",
+        }),
+      ).rejects.toThrow(/must be a non-empty string/);
+    }
   });
 });

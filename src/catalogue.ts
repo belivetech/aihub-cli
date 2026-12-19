@@ -77,21 +77,18 @@ export function parseCataloguePayload(body: unknown, url: string): CatalogueMode
     let pricing: CatalogueModelPricing | null = null;
     if (rec.pricing && typeof rec.pricing === "object" && !Array.isArray(rec.pricing)) {
       const p = rec.pricing as Record<string, unknown>;
-      const rawPrompt = p.prompt;
-      const rawCompletion = p.completion;
-      if (
-        rawPrompt !== undefined &&
-        rawPrompt !== null &&
-        rawPrompt !== "" &&
-        rawCompletion !== undefined &&
-        rawCompletion !== null &&
-        rawCompletion !== ""
-      ) {
-        const prompt = Number(rawPrompt);
-        const completion = Number(rawCompletion);
-        if (Number.isFinite(prompt) && prompt >= 0 && Number.isFinite(completion) && completion >= 0) {
-          pricing = { promptPerToken: prompt, completionPerToken: completion };
+      const parseNumericField = (v: unknown): number | null => {
+        if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? v : null;
+        if (typeof v === "string" && v.trim() !== "") {
+          const n = Number(v);
+          return Number.isFinite(n) && n >= 0 ? n : null;
         }
+        return null;
+      };
+      const prompt = parseNumericField(p.prompt);
+      const completion = parseNumericField(p.completion);
+      if (prompt !== null && completion !== null) {
+        pricing = { promptPerToken: prompt, completionPerToken: completion };
       }
     }
 

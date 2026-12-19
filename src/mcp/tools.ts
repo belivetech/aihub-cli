@@ -368,10 +368,15 @@ export async function executeMcpTool(
 
   if (toolName === "aihub_review_plan") {
     assertNoForbiddenKeys(args, ["model", "task", "plan_md", "round", "max_usd"], allowSubtree);
-    const rawModel =
-      typeof args.model === "string" && args.model.trim()
-        ? args.model
-        : ctx.mcpDefaults?.reviewer?.trim();
+    let rawModel: string | undefined;
+    if (args.model !== undefined) {
+      if (typeof args.model !== "string" || !args.model.trim()) {
+        throw new Error("aihub_review_plan parameter 'model' must be a non-empty string.");
+      }
+      rawModel = args.model;
+    } else {
+      rawModel = ctx.mcpDefaults?.reviewer?.trim();
+    }
     if (!rawModel) {
       throw new Error(
         "aihub_review_plan requires string parameter 'model' (or configure mcp.reviewer via 'aihub config set mcp.reviewer <model[@effort]>').",
@@ -461,10 +466,15 @@ export async function executeMcpTool(
       ["model", "plan_md", "required_checks_override", "command_results", "max_usd"],
       allowSubtree,
     );
-    const rawVerifyModel =
-      typeof args.model === "string" && args.model.trim()
-        ? args.model
-        : ctx.mcpDefaults?.verifier?.trim();
+    let rawVerifyModel: string | undefined;
+    if (args.model !== undefined) {
+      if (typeof args.model !== "string" || !args.model.trim()) {
+        throw new Error("aihub_verify_diff parameter 'model' must be a non-empty string.");
+      }
+      rawVerifyModel = args.model;
+    } else {
+      rawVerifyModel = ctx.mcpDefaults?.verifier?.trim();
+    }
     if (!rawVerifyModel) {
       throw new Error(
         "aihub_verify_diff requires string parameter 'model' (or configure mcp.verifier via 'aihub config set mcp.verifier <model[@effort]>').",

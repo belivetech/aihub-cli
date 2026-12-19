@@ -42,16 +42,23 @@ async function startTestGateway(opts?: {
     });
 
     if (req.method === "GET" && req.url === "/api/v1/models") {
-      const data = [
+      const data: Array<Record<string, unknown>> = [
         ...DEFAULT_CATALOGUE_MODELS,
         "google/gemini-4-neon",
       ]
         .filter((id) => id !== opts?.omitModel)
         .map((id) => ({
           id,
+          supported_parameters: ["tools"],
           retiring_on: opts?.retiringModel?.id === id ? opts.retiringModel.retiring_on : null,
           replacement: opts?.retiringModel?.id === id ? opts.retiringModel.replacement : null,
         }));
+      data.push({
+        id: "kling/no-tools-model",
+        supported_parameters: [],
+        retiring_on: null,
+        replacement: null,
+      });
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ data }));
       return;
@@ -386,7 +393,7 @@ describe("aihub doctor", () => {
         },
         mcp: {
           reviewer: "openai/gpt-6.2-sol@medium",
-          verifier: "missing/model@low",
+          verifier: "kling/no-tools-model",
         },
       }),
       { mode: 0o600 },
@@ -410,7 +417,7 @@ describe("aihub doctor", () => {
     expect(report).toContain("[WARN] config flow.reviewer retiring: openai/gpt-6.2-sol (retiring_on=2027-01-16 -> replacement: openai/gpt-6.3-astra)");
     expect(report).toContain("[WARN] config flow.planner missing from catalogue: google/gemini-4-carbon");
     expect(report).toContain("[WARN] config mcp.reviewer retiring: openai/gpt-6.2-sol");
-    expect(report).toContain("[WARN] config mcp.verifier missing from catalogue: missing/model");
+    expect(report).toContain('[WARN] config mcp.verifier does not advertise tool calling ("tools"): kling/no-tools-model');
     expect(report).not.toContain("defaults.opencode.model");
     expect(report).not.toContain("flow.implementer");
     expect(report).not.toContain("defaults.agy.model");

@@ -349,6 +349,41 @@ describe("agy adapter (requires agy >= 1.5, session --settings on real HOME)", (
     expect(normalizeAgyCatalogueId("gemini-4-argon")).toBe("google/gemini-4-argon");
     expect(normalizeAgyCatalogueId("custom-local-model")).toBeNull();
 
+    // explicitModel does not inject --model on subcommands, --help, or when caller already passed --model
+    const invSubExplicit = buildAgyInvocation({
+      aihubHome: sb.aihubHome,
+      homeDir: sb.homeDir,
+      target,
+      apiKey: secret,
+      model: "gemini-4-neon-medium",
+      parentEnv: { PATH: "/usr/bin" },
+      forwardedArgs: ["models"],
+    });
+    expect(invSubExplicit.args).not.toContain("--model");
+
+    const invHelpExplicit = buildAgyInvocation({
+      aihubHome: sb.aihubHome,
+      homeDir: sb.homeDir,
+      target,
+      apiKey: secret,
+      model: "gemini-4-neon-medium",
+      parentEnv: { PATH: "/usr/bin" },
+      forwardedArgs: ["--help"],
+    });
+    expect(invHelpExplicit.args).not.toContain("--model");
+
+    const invCallerModel = buildAgyInvocation({
+      aihubHome: sb.aihubHome,
+      homeDir: sb.homeDir,
+      target,
+      apiKey: secret,
+      model: "gemini-4-neon-medium",
+      parentEnv: { PATH: "/usr/bin" },
+      forwardedArgs: ["--model", "gemini-4-hydrogen-low", "-p", "hi"],
+    });
+    expect(invCallerModel.args.filter((a) => a === "--model")).toHaveLength(1);
+    expect(invCallerModel.args).toContain("gemini-4-hydrogen-low");
+
     // Non-chat subcommand omits --model, and a prompt whose text is '--settings' is passed through as the prompt
     const invSub = buildAgyInvocation({
       aihubHome: sb.aihubHome,

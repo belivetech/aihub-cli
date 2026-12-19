@@ -13,6 +13,7 @@ import {
   type TargetEnv,
 } from "../credentials.js";
 import { parseRoleSpec } from "../flow/spec.js";
+import { parseModelWithEffort } from "../mcp/tools.js";
 import { scrubSecrets } from "../redact.js";
 
 export interface RunDoctorOptions {
@@ -333,14 +334,16 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<number> {
           for (const field of ["reviewer", "verifier"] as const) {
             const raw = userCfg.mcp[field];
             if (!raw) continue;
-            const atIdx = raw.lastIndexOf("@");
-            const modelId = atIdx > 0 ? raw.slice(0, atIdx).trim() : raw.trim();
-            if (!modelId) continue;
-            configuredRefs.push({
-              label: `mcp.${field}`,
-              model: modelId,
-              requireTools: true,
-            });
+            try {
+              const { model } = parseModelWithEffort(raw);
+              configuredRefs.push({
+                label: `mcp.${field}`,
+                model,
+                requireTools: true,
+              });
+            } catch {
+              write(`[WARN] config mcp.${field} could not be parsed: ${raw}\n`);
+            }
           }
         }
         for (const ref of configuredRefs) {
@@ -355,7 +358,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<number> {
               `[WARN] config ${ref.label} retiring: ${ref.model} (retiring_on=${entry.retiringOn}${repl})\n`,
             );
           }
-          if (ref.requireTools && entry.supportedParameters.length > 0 && !entry.supportsTools) {
+          if (ref.requireTools && !entry.supportsTools) {
             write(
               `[WARN] config ${ref.label} does not advertise tool calling ("tools"): ${ref.model}\n`,
             );

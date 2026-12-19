@@ -205,7 +205,14 @@ export async function runMcpCommand(
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
 
-  const userConfig = loadUserConfig(deps.aihubHome);
+  let userConfig;
+  try {
+    userConfig = loadUserConfig(deps.aihubHome);
+  } catch (err) {
+    deps.writeStderr(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  }
+
   const server = new AihubMcpServer({
     serverVersion: deps.cliVersion,
     maxConcurrent: parsed.maxConcurrent,
