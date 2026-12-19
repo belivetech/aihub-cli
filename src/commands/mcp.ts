@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { Readable, Writable } from "node:stream";
+import { loadUserConfig } from "../config.js";
 import { resolveApiKey, resolveTargetEnv, type TargetEnv } from "../credentials.js";
 import { AihubMcpServer } from "../mcp/server.js";
 import { resolvePinnedWorkspace } from "../mcp/snapshot.js";
@@ -204,12 +205,14 @@ export async function runMcpCommand(
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
 
+  const userConfig = loadUserConfig(deps.aihubHome);
   const server = new AihubMcpServer({
     serverVersion: deps.cliVersion,
     maxConcurrent: parsed.maxConcurrent,
     ctx: {
       workspace,
       ...(allowedRoot ? { allowedRoot, defaultBaseRef: parsed.baseRef } : {}),
+      ...(userConfig.mcp ? { mcpDefaults: userConfig.mcp } : {}),
       apiOrigin: target.apiOrigin,
       apiKey: resolvedKey.key,
       maxUsd: parsed.maxUsd,

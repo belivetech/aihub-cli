@@ -51,8 +51,8 @@ const HELP_TEXT = `aihub v${CLI_VERSION} — BeLive AI Hub launcher for Claude C
 Usage:
   aihub setup    [--open] [--clear]
   aihub doctor   [--base-url <origin>] [--smoke]
-  aihub models   [<search>] [--base-url <origin>] [--json]
-  aihub config   [show | init [--force] | set <harness>.model <id> | set <harness>.effort <level> | unset <key>]
+  aihub models   [<search>] [--family <author>] [--tools] [--active] [--base-url <origin>] [--json]
+  aihub config   [show | init [--force] | set <key> <val> | unset <key>]
   aihub flow     ["<task>" | models | resume [--last|<id>] | presets] [--preset balanced|thorough] [--pick] [--auto] [--run-verify] [--max-usd <n>]
   aihub mcp      [--cwd <dir>] [--base-ref <ref>] [--max-usd <n>] [--max-turns <n>] [--timeout-s <n>] [--max-concurrent <n>] [--base-url <origin>]
   aihub update   [--check]
@@ -111,6 +111,9 @@ interface ParsedCommandLine {
   model?: string;
   effort?: string;
   query?: string;
+  family?: string;
+  toolsOnly: boolean;
+  activeOnly: boolean;
   json: boolean;
   openBrowser: boolean;
   clear: boolean;
@@ -137,6 +140,9 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
   let model: string | undefined;
   let effort: string | undefined;
   let query: string | undefined;
+  let family: string | undefined;
+  let toolsOnly = false;
+  let activeOnly = false;
   let json = false;
   let openBrowser = false;
   let clear = false;
@@ -150,10 +156,10 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
 
     if (!command) {
       if (arg === "--help" || arg === "-h" || arg === "help") {
-        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
+        return { command: "help", toolsOnly, activeOnly, json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       if (arg === "--version" || arg === "-v" || arg === "version") {
-        return { command: "version", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
+        return { command: "version", toolsOnly, activeOnly, json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       if (arg === "--env" || arg.startsWith("--env=")) {
         [env, i] = takeFlagValue(argv, i, "--env");
@@ -206,7 +212,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         continue;
       }
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
+        return { command: "help", toolsOnly, activeOnly, json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       throw new Error(`Unknown flag "${arg}" for 'aihub setup'.`);
     }
@@ -225,7 +231,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         continue;
       }
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
+        return { command: "help", toolsOnly, activeOnly, json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       throw new Error(`Unknown flag "${arg}" for 'aihub doctor'.`);
     }
@@ -239,12 +245,24 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         [baseUrl, i] = takeFlagValue(argv, i, "--base-url");
         continue;
       }
+      if (arg === "--family" || arg.startsWith("--family=")) {
+        [family, i] = takeFlagValue(argv, i, "--family");
+        continue;
+      }
+      if (arg === "--tools") {
+        toolsOnly = true;
+        continue;
+      }
+      if (arg === "--active") {
+        activeOnly = true;
+        continue;
+      }
       if (arg === "--json") {
         json = true;
         continue;
       }
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
+        return { command: "help", toolsOnly, activeOnly, json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       if (arg.startsWith("-")) {
         throw new Error(`Unknown flag "${arg}" for 'aihub models'.`);
@@ -258,7 +276,7 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
 
     if (command === "config") {
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
+        return { command: "help", toolsOnly, activeOnly, json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       forwardedArgs.push(...argv.slice(i));
       break;
@@ -275,14 +293,14 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
         continue;
       }
       if (arg === "--help" || arg === "-h") {
-        return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
+        return { command: "help", toolsOnly, activeOnly, json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
       }
       throw new Error(`Unknown flag "${arg}" for 'aihub update'.`);
     }
 
     // Launcher commands (claude, codex, dsh, opencode, agy): consume wrapper flags only before forwarded args start
     if (arg === "--help" || arg === "-h") {
-      return { command: "help", json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
+      return { command: "help", toolsOnly, activeOnly, json, openBrowser, clear, smoke, checkOnly, forwardedArgs: [] };
     }
     if (arg === "--env" || arg.startsWith("--env=")) {
       [env, i] = takeFlagValue(argv, i, "--env");
@@ -316,6 +334,9 @@ function parseCommandLine(argv: readonly string[]): ParsedCommandLine {
     model,
     effort,
     query,
+    family,
+    toolsOnly,
+    activeOnly,
     json,
     openBrowser,
     clear,
@@ -401,6 +422,9 @@ export async function runCli(argv: readonly string[], deps: RunCliDeps = {}): Pr
       return await runModels({
         target,
         query: parsed.query,
+        family: parsed.family,
+        toolsOnly: parsed.toolsOnly,
+        activeOnly: parsed.activeOnly,
         json: parsed.json,
         writeOut: writeStdout,
       });

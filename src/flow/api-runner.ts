@@ -1,3 +1,4 @@
+import { fetchCatalogueMap } from "../catalogue.js";
 import { scrubFlowOutput, type ModelPricing, type StageCostRecord } from "./spec.js";
 import type { RepoToolset } from "./repo-tools.js";
 
@@ -30,45 +31,15 @@ export async function fetchCatalogueModels(
   timeoutMs = 15_000,
   signal?: AbortSignal,
 ): Promise<Map<string, CatalogueModelInfo>> {
-  const url = `${apiOrigin}/api/v1/models`;
-  const combinedSignal = signal
-    ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
-    : AbortSignal.timeout(timeoutMs);
-  const res = await fetch(url, {
-    method: "GET",
-    signal: combinedSignal,
-  });
-  if (!res.ok) {
-    throw new Error(`GET ${url} failed with HTTP ${res.status}.`);
-  }
-  const body = (await res.json()) as { data?: unknown };
-  if (!body || typeof body !== "object" || !Array.isArray(body.data)) {
-    throw new Error(`Unexpected response from ${url}: expected { data: [...] }.`);
-  }
-
+  const parsed = await fetchCatalogueMap(apiOrigin, timeoutMs, signal);
   const map = new Map<string, CatalogueModelInfo>();
-  for (const raw of body.data) {
-    if (!raw || typeof raw !== "object") continue;
-    const rec = raw as Record<string, unknown>;
-    if (typeof rec.id !== "string" || !rec.id) continue;
-    const sp = Array.isArray(rec.supported_parameters)
-      ? rec.supported_parameters.filter((v): v is string => typeof v === "string")
-      : [];
-    let pricing: ModelPricing | null = null;
-    if (rec.pricing && typeof rec.pricing === "object" && !Array.isArray(rec.pricing)) {
-      const p = rec.pricing as Record<string, unknown>;
-      const prompt = Number(p.prompt);
-      const completion = Number(p.completion);
-      if (Number.isFinite(prompt) && prompt >= 0 && Number.isFinite(completion) && completion >= 0) {
-        pricing = { promptPerToken: prompt, completionPerToken: completion };
-      }
-    }
-    map.set(rec.id, {
-      id: rec.id,
-      supportsTools: sp.includes("tools"),
-      supportsReasoningEffort: sp.includes("reasoning_effort"),
-      retiringOn: typeof rec.retiring_on === "string" ? rec.retiring_on : null,
-      pricing,
+  for (const [id, m] of parsed) {
+    map.set(id, {
+      id: m.id,
+      supportsTools: m.supportsTools,
+      supportsReasoningEffort: m.supportsReasoningEffort,
+      retiringOn: m.retiringOn,
+      pricing: m.pricing,
     });
   }
   return map;

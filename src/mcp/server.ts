@@ -214,7 +214,7 @@ export class AihubMcpServer {
 
       case "tools/list": {
         this.writeResult(id, {
-          tools: getMcpToolDefinitions(Boolean(this.ctx.allowedRoot)),
+          tools: getMcpToolDefinitions(Boolean(this.ctx.allowedRoot), this.ctx.mcpDefaults),
         });
         return;
       }

@@ -242,7 +242,7 @@ describe("aihub config & JSONC", () => {
 });
 
 describe("aihub models", () => {
-  it("lists, filters, and outputs JSON from GET /api/v1/models without needing an API key", async () => {
+  it("lists, filters (--tools, --active, --family), displays CAPS, and outputs JSON from GET /api/v1/models without needing an API key", async () => {
     const server = http.createServer((req, res) => {
       if (req.url === "/api/v1/models") {
         res.writeHead(200, { "content-type": "application/json" });
@@ -254,13 +254,22 @@ describe("aihub models", () => {
                 name: "Qwen3.8 Flash",
                 context_length: 1000000,
                 pricing: { prompt: "0.0000002", completion: "0.0000008" },
+                supported_parameters: ["tools", "reasoning_effort"],
+                architecture: { input_modalities: ["text", "image"] },
               },
               {
                 id: "deepseek/deepseek-v4-pro",
                 name: "DeepSeek V4 Pro",
                 context_length: 128000,
                 pricing: { prompt: "0.000001", completion: "0.000002" },
+                supported_parameters: ["tools"],
                 retiring_on: "2026-12-31",
+              },
+              {
+                id: "kling/video-gen",
+                name: "Kling Video",
+                pricing: {},
+                supported_parameters: [],
               },
             ],
           }),
@@ -284,24 +293,63 @@ describe("aihub models", () => {
         }),
       ).toBe(0);
       const table = tableOut.join("");
+      expect(table).toContain("CAPS");
+      expect(table).toContain("tools,effort,vision");
       expect(table).toContain("deepseek/deepseek-v4-pro");
       expect(table).toContain("qwen/qwen3.8-flash");
+      expect(table).toContain("kling/video-gen");
       expect(table).toContain("1M");
       expect(table).toContain("128K");
       expect(table).toContain("$0.20 / $0.80");
       expect(table).toContain("retiring 2026-12-31");
 
-      const jsonOut: string[] = [];
+      const filteredOut: string[] = [];
       expect(
-        await runCli(["models", "qwen", "--base-url", origin, "--json"], {
+        await runCli(["models", "--tools", "--active", "--family", "qwen", "--base-url", origin, "--json"], {
           env: {},
-          writeStdout: (s) => jsonOut.push(s),
+          writeStdout: (s) => filteredOut.push(s),
         }),
       ).toBe(0);
-      const parsed = JSON.parse(jsonOut.join("")) as Array<{ id: string }>;
+      const parsed = JSON.parse(filteredOut.join("")) as Array<{
+        id: string;
+        capabilities: { tools: boolean; reasoning_effort: boolean; vision: boolean };
+      }>;
       expect(parsed.map((m) => m.id)).toEqual(["qwen/qwen3.8-flash"]);
+      expect(parsed[0]?.capabilities).toEqual({ tools: true, reasoning_effort: true, vision: true });
+
+      const activeToolsOut: string[] = [];
+      expect(
+        await runCli(["models", "--tools", "--active", "--base-url", origin, "--json"], {
+          env: {},
+          writeStdout: (s) => activeToolsOut.push(s),
+        }),
+      ).toBe(0);
+      const activeTools = JSON.parse(activeToolsOut.join("")) as Array<{ id: string }>;
+      expect(activeTools.map((m) => m.id)).toEqual(["qwen/qwen3.8-flash"]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("supports setting, showing, and unsetting mcp.reviewer and mcp.verifier defaults", async () => {
+    const dir = makeTempDir();
+    const aihubHome = path.join(dir, ".aihub");
+    const env = { AIHUB_HOME: aihubHome };
+
+    expect(await runCli(["config", "set", "mcp.reviewer", "openai/gpt-6.3-astra@medium"], { env, writeStdout: () => {} })).toBe(0);
+    expect(await runCli(["config", "set", "mcp.verifier", "google/gemini-4-hydrogen@medium"], { env, writeStdout: () => {} })).toBe(0);
+
+    const showOut: string[] = [];
+    expect(await runCli(["config", "show"], { env, writeStdout: (s) => showOut.push(s) })).toBe(0);
+    const shown = showOut.join("");
+    expect(shown).toContain("MCP defaults");
+    expect(shown).toContain("mcp.reviewer      openai/gpt-6.3-astra@medium");
+    expect(shown).toContain("mcp.verifier      google/gemini-4-hydrogen@medium");
+
+    expect(await runCli(["config", "unset", "mcp.reviewer"], { env, writeStdout: () => {} })).toBe(0);
+    const showAfter: string[] = [];
+    expect(await runCli(["config", "show"], { env, writeStdout: (s) => showAfter.push(s) })).toBe(0);
+    expect(showAfter.join("")).not.toContain("mcp.reviewer");
+    expect(showAfter.join("")).toContain("mcp.verifier");
   });
 });
