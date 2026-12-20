@@ -241,6 +241,14 @@ tool_timeout_sec = 330
 
 Add this line to the prompt: `Pass cwd: "<repo>/.wt-<task>" and base_ref: "origin/develop" (or origin/main) on every belive_aihub call.` `cwd` may be relative to `--root` or absolute inside it; paths outside `--root`, `..` escapes and symlink escapes are rejected. Without `cwd`, calls snapshot the workspace root itself, which is the wrong repository.
 
+**Short prompt with a ticket key.** Save the loop above once in your harness's instructions (an `AGENTS.md`, `CLAUDE.md` or skill file in the workspace) together with how to read tickets (for example a Jira MCP server) and how to pick the worktree. The per-task prompt can then be only the ticket and the two models:
+
+```text
+TOK-123. Reviewer: <reviewer-model>@medium. Verifier: <verifier-model>@medium.
+```
+
+The saved instructions should tell the agent to read the ticket, create or reuse the worktree, pass `cwd`/`base_ref` on every `belive_aihub` call when started from a workspace root, and stop for approval after the reviewed plan.
+
 Tips:
 
 - **Name the tools.** Write `belive_aihub aihub_review_plan` in the prompt. If the harness does not list them as native tools, the server is not registered; fix the registration rather than wrapping `aihub mcp` in a script.
