@@ -201,6 +201,43 @@ tool_timeout_sec = 330
 - **Whole-request limits & cancellation:** One deadline (`--timeout-s`, default `300s`) and `AbortSignal` covers snapshot hashing, async Git subprocesses, and HTTP inference; MCP `notifications/cancelled` aborts immediately. `--max-usd` (default `$3.00`) is an **estimated** pre-turn spend cap (models without catalogue pricing report `pricing_known: false` and estimate `$0`); JSON repair counts against `--max-turns` (default `12`).
 - **Data disclosure:** Selected repository files, Jira/plan excerpts, and verification command outputs read by or passed to `aihub mcp` are sent to BeLive AI Hub for inference after secret redaction (`scrubFlowOutput`) and sensitive-file denylist filtering.
 
+### Prompting your native CLI to use the reviewer and verifier
+
+Once `belive_aihub` is registered, launch the harness from inside the target worktree (`cd <repo>/.wt-<task> && aihub codex`, `aihub claude`, or `aihub agy`) and paste a prompt like the one below. The plan must contain `## Acceptance Criteria` and `## Verification Commands`: the verifier reads its required checks from the plan. Use a different model family for the reviewer than for the verifier (see `aihub models`), or save defaults with `aihub config set mcp.reviewer <model>@<effort>` and `aihub config set mcp.verifier <model>@<effort>` and omit `model` in the prompt.
+
+```text
+Task: <ticket or one-line goal>. Work only in this worktree.
+
+1. PLAN: Write a Markdown plan with ## Scope, ## Acceptance Criteria (- AC1: ..., - AC2: ...)
+   and ## Verification Commands (one command per line).
+2. REVIEW: Call belive_aihub aihub_review_plan with task and plan_md
+   (model: <reviewer-model>@medium, or omit to use mcp.reviewer).
+   Fix every blocker and major finding and call it again with round 2, 3 ... until verdict is "approve".
+   STOP and show me the approved plan. Do not implement before I approve.
+3. IMPLEMENT the approved plan only.
+4. VERIFY:
+   a. Call aihub_diff_snapshot. Save diff_sha256 as before_diff_sha256.
+   b. Run every command under ## Verification Commands. Record exit code and output for each.
+   c. Call aihub_diff_snapshot again. Save diff_sha256 as after_diff_sha256.
+   d. Call belive_aihub aihub_verify_diff with plan_md and command_results
+      (cmd, exit_code, output, before_diff_sha256, after_diff_sha256 per command;
+      model: <verifier-model>@medium, or omit to use mcp.verifier).
+   - fail: fix the defect, rerun the checks, verify again.
+   - unverified: read unverified_reasons; rerun missing or stale checks (take a new snapshot if code changed).
+   - pass: continue to the pull request. Do not report the work as done before pass.
+Rules: never skip a check, never edit code between the two snapshots and the verify call,
+never send empty command_results, never print credentials.
+```
+
+Tips:
+
+- **Name the tools.** Write `belive_aihub aihub_review_plan` in the prompt. If the harness does not list them as native tools, the server is not registered; fix the registration rather than wrapping `aihub mcp` in a script.
+- **Tiny fix:** drop step 2. Steps 3 and 4 still give you an independent verification.
+- **Superseded command:** pass `required_checks_override` (a non-empty list) to `aihub_verify_diff` instead of silently dropping the command.
+- **Not a pass:** `unverified` means evidence is missing, stale, or there is no patch to review. Rerun the checks; do not proceed.
+- **Cost:** `--max-usd` is an estimated cap (default `3.00`). A heavy review can need a higher `max_usd` on that call.
+- **Whole loop run for you:** use `aihub flow` for plan, review, implement, verify with approval pauses.
+
 ## Isolation and security boundaries
 
 | Launcher | Isolation mechanism | Shares existing harness state? | Notes |
