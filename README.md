@@ -229,13 +229,25 @@ Rules: never skip a check, never edit code between the two snapshots and the ver
 never send empty command_results, never print credentials.
 ```
 
+**Launching from a multi-repo workspace root.** If you start the harness from a parent workspace that holds several product repos (for example `cd ~/work/workspace && aihub codex`), register the server with `--root` so each call can target the nested worktree, and say so in the prompt:
+
+```toml
+[mcp_servers.belive_aihub]
+command = "aihub"
+args = ["mcp", "--root", "/path/to/workspace"]
+env_vars = ["BELIVE_TOKENHUB_API_KEY", "AIHUB_HOME"]
+tool_timeout_sec = 330
+```
+
+Add this line to the prompt: `Pass cwd: "<repo>/.wt-<task>" and base_ref: "origin/develop" (or origin/main) on every belive_aihub call.` `cwd` may be relative to `--root` or absolute inside it; paths outside `--root`, `..` escapes and symlink escapes are rejected. Without `cwd`, calls snapshot the workspace root itself, which is the wrong repository.
+
 Tips:
 
 - **Name the tools.** Write `belive_aihub aihub_review_plan` in the prompt. If the harness does not list them as native tools, the server is not registered; fix the registration rather than wrapping `aihub mcp` in a script.
 - **Tiny fix:** drop step 2. Steps 3 and 4 still give you an independent verification.
 - **Superseded command:** pass `required_checks_override` (a non-empty list) to `aihub_verify_diff` instead of silently dropping the command.
 - **Not a pass:** `unverified` means evidence is missing, stale, or there is no patch to review. Rerun the checks; do not proceed.
-- **Cost:** `--max-usd` is an estimated cap (default `3.00`). A heavy review can need a higher `max_usd` on that call.
+- **Cost:** `--max-usd` is an estimated cap (default `3.00`). A heavy review can need a higher `max_usd` on that call. Each result's `usage` reports tokens, `estimated_usd` (cached prompt tokens priced at the catalogue cache-read rate; cache-write surcharges are not modelled) and `generation_ids` for exact charges on the Activity page. Native harness token counters do not include these calls.
 - **Whole loop run for you:** use `aihub flow` for plan, review, implement, verify with approval pauses.
 
 ## Isolation and security boundaries

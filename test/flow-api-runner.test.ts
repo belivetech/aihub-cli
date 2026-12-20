@@ -2,6 +2,7 @@ import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   BudgetExceededError,
+  estimateCallUsd,
   extractJsonObject,
   fetchCatalogueModels,
   runApiAgent,
@@ -84,6 +85,83 @@ describe("flow api-runner", () => {
     expect(models.get("anthropic/claude-opus-5-5")?.supportsTools).toBe(true);
     expect(models.get("anthropic/claude-opus-5-5")?.pricing?.promptPerToken).toBe(0.000004);
     expect(models.get("google/gemini-4-hydrogen")?.supportsTools).toBe(false);
+  });
+
+  it("parses cache-read pricing from input_cache_read with cached_prompt fallback", async () => {
+    const origin = await startMockGateway((_req, _body, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: "google/gemini-helium",
+              supported_parameters: ["tools"],
+              pricing: { prompt: "0.0000015", completion: "0.0000075", input_cache_read: "0.000000075" },
+            },
+            {
+              id: "openai/gpt-6.3-astra",
+              supported_parameters: ["tools"],
+              pricing: { prompt: "0.000008", completion: "0.00004", cached_prompt: "0.0000004" },
+            },
+            {
+              id: "anthropic/claude-opus-5-5",
+              supported_parameters: ["tools"],
+              pricing: { prompt: "0.000004", completion: "0.00002", input_cache_read: "" },
+            },
+          ],
+        }),
+      );
+    });
+    const models = await fetchCatalogueModels(origin);
+    expect(models.get("google/gemini-helium")?.pricing?.cachedPromptPerToken).toBe(0.000000075);
+    expect(models.get("openai/gpt-6.3-astra")?.pricing?.cachedPromptPerToken).toBe(0.0000004);
+    expect(models.get("anthropic/claude-opus-5-5")?.pricing?.cachedPromptPerToken).toBeUndefined();
+  });
+
+  it("prices cached prompt tokens at the cache-read rate and clamps cached to prompt tokens", () => {
+    const helium = { promptPerToken: 0.0000015, completionPerToken: 0.0000075, cachedPromptPerToken: 0.000000075 };
+    // TOK-484 Batch 6 verify call: 251,883 prompt (210,231 cached), 8,836 completion.
+    expect(estimateCallUsd(helium, 251_883, 8_836, 210_231)).toBeCloseTo(
+      41_652 * 0.0000015 + 210_231 * 0.000000075 + 8_836 * 0.0000075,
+      9,
+    );
+    // Without a published cache-read rate, cached tokens fall back to the full prompt rate.
+    const noCacheRate = { promptPerToken: 0.000004, completionPerToken: 0.00002 };
+    expect(estimateCallUsd(noCacheRate, 1000, 10, 800)).toBeCloseTo(1000 * 0.000004 + 10 * 0.00002, 12);
+    // Cached larger than prompt (malformed usage) never produces a negative uncached count.
+    expect(estimateCallUsd(helium, 100, 0, 500)).toBeCloseTo(100 * 0.000000075, 12);
+    expect(estimateCallUsd(helium, 100, 0, -5)).toBeCloseTo(100 * 0.0000015, 12);
+    expect(estimateCallUsd(null, 100, 100, 50)).toBe(0);
+  });
+
+  it("uses prompt_tokens_details.cached_tokens when estimating runApiAgent spend", async () => {
+    const origin = await startMockGateway((_req, _body, res) => {
+      res.writeHead(200, { "content-type": "application/json", "x-request-id": "req_cached" });
+      res.end(
+        JSON.stringify({
+          choices: [
+            { message: { role: "assistant", content: '{"verdict":"approve","summary":"ok","findings":[]}' } },
+          ],
+          usage: { prompt_tokens: 10_000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 9_000 } },
+        }),
+      );
+    });
+    const result = await runApiAgent({
+      stage: "review",
+      round: 1,
+      apiOrigin: origin,
+      apiKey: "sk-tokenhub-live-testkey123",
+      model: "google/gemini-helium",
+      pricing: { promptPerToken: 0.0000015, completionPerToken: 0.0000075, cachedPromptPerToken: 0.000000075 },
+      systemPrompt: "Review the plan.",
+      userPrompt: "Check src/app.ts",
+      toolset: dummyTools,
+      maxTurns: 2,
+      expectJson: true,
+      validateJson: normalizeReviewVerdict,
+    });
+    expect(result.cost.cachedTokens).toBe(9_000);
+    expect(result.cost.estimatedUsd).toBeCloseTo(1_000 * 0.0000015 + 9_000 * 0.000000075 + 100 * 0.0000075, 9);
   });
 
   it("runs a multi-turn tool loop, repairs malformed JSON once, and tracks usage + cost", async () => {
