@@ -1,6 +1,8 @@
 export interface CatalogueModelPricing {
   promptPerToken: number;
   completionPerToken: number;
+  /** Per-token price for cached prompt (cache-read) tokens (`input_cache_read` or `cached_prompt`). */
+  cachedPromptPerToken?: number;
 }
 
 export interface CatalogueModel {
@@ -89,6 +91,8 @@ export function parseCataloguePayload(body: unknown, url: string): CatalogueMode
       const completion = parseNumericField(p.completion);
       if (prompt !== null && completion !== null) {
         pricing = { promptPerToken: prompt, completionPerToken: completion };
+        const cachedPrompt = parseNumericField(p.input_cache_read) ?? parseNumericField(p.cached_prompt);
+        if (cachedPrompt !== null) pricing.cachedPromptPerToken = cachedPrompt;
       }
     }
 

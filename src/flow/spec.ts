@@ -253,6 +253,8 @@ export interface StageCostRecord {
 export interface ModelPricing {
   promptPerToken: number;
   completionPerToken: number;
+  /** Per-token price for cached prompt (cache-read) tokens, when the catalogue publishes one. */
+  cachedPromptPerToken?: number;
 }
 
 export const AUTO_CLI_ORDER: readonly FlowCliBackend[] = [

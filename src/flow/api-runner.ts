@@ -113,13 +113,28 @@ export interface RunApiAgentResult<T = unknown> {
   cost: StageCostRecord;
 }
 
-function estimateCallUsd(
+/**
+ * Estimate one call's USD cost. `prompt_tokens` includes cached tokens (OpenAI usage convention),
+ * so cached tokens are priced at the catalogue cache-read rate and only the remainder at the full
+ * prompt rate. Without a published cache-read rate, all prompt tokens use the full prompt rate.
+ * Cache-write surcharges are not modelled.
+ */
+export function estimateCallUsd(
   pricing: ModelPricing | null | undefined,
   promptTokens: number,
   completionTokens: number,
+  cachedTokens = 0,
 ): number {
   if (!pricing) return 0;
-  return promptTokens * pricing.promptPerToken + completionTokens * pricing.completionPerToken;
+  const cachedRate = pricing.cachedPromptPerToken;
+  const cached =
+    cachedRate === undefined ? 0 : Math.min(Math.max(0, cachedTokens), Math.max(0, promptTokens));
+  const uncached = promptTokens - cached;
+  return (
+    uncached * pricing.promptPerToken +
+    cached * (cachedRate ?? pricing.promptPerToken) +
+    completionTokens * pricing.completionPerToken
+  );
 }
 
 export async function runApiAgent<T = unknown>(
@@ -237,7 +252,7 @@ export async function runApiAgent<T = unknown>(
       cost.promptTokens += pt;
       cost.completionTokens += ct;
       cost.cachedTokens += cached;
-      cost.estimatedUsd += estimateCallUsd(opts.pricing, pt, ct);
+      cost.estimatedUsd += estimateCallUsd(opts.pricing, pt, ct, cached);
     }
 
     const choices = Array.isArray(body.choices) ? body.choices : [];
