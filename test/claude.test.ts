@@ -74,16 +74,16 @@ describe("claude adapter and settings preflight", () => {
     expect(inv.env.CLAUDE_CODE_USE_VERTEX).toBeUndefined();
 
     // Tiered role models (D6)
-    expect(inv.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("anthropic/claude-opus-5-5");
-    expect(inv.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("anthropic/claude-sonnet-5-5");
+    expect(inv.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("anthropic/claude-opus-5-6");
+    expect(inv.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("anthropic/claude-sonnet-5-6");
     expect(inv.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("anthropic/claude-haiku-5-5");
     expect(inv.env.ANTHROPIC_DEFAULT_FABLE_MODEL).toBe("anthropic/claude-fable-5-2");
-    expect(inv.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("anthropic/claude-sonnet-5-5");
+    expect(inv.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("anthropic/claude-sonnet-5-6");
 
     // Args carry --settings and --model, and never contain the secret
     expect(inv.args.join(" ")).not.toContain(secret);
     expect(inv.args).toContain("--model");
-    expect(inv.args).toContain("anthropic/claude-opus-5-5");
+    expect(inv.args).toContain("anthropic/claude-opus-5-6");
     const settingsIdx = inv.args.indexOf("--settings");
     expect(settingsIdx).toBeGreaterThanOrEqual(0);
     const settingsPayload = JSON.parse(inv.args[settingsIdx + 1]!) as { env: Record<string, string> };
@@ -99,7 +99,7 @@ describe("claude adapter and settings preflight", () => {
     const inv = buildClaudeInvocation({
       target,
       apiKey: "sk-tokenhub-single",
-      model: "anthropic/claude-sonnet-5-5",
+      model: "anthropic/claude-sonnet-5-6",
       parentEnv: { PATH: "/usr/bin" },
       cwd: sb.subDir,
       homeDir: sb.homeDir,
@@ -107,12 +107,12 @@ describe("claude adapter and settings preflight", () => {
       forwardedArgs: [],
     });
 
-    expect(inv.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("anthropic/claude-sonnet-5-5");
-    expect(inv.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("anthropic/claude-sonnet-5-5");
-    expect(inv.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("anthropic/claude-sonnet-5-5");
-    expect(inv.env.ANTHROPIC_DEFAULT_FABLE_MODEL).toBe("anthropic/claude-sonnet-5-5");
-    expect(inv.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("anthropic/claude-sonnet-5-5");
-    expect(inv.args).toContain("anthropic/claude-sonnet-5-5");
+    expect(inv.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("anthropic/claude-sonnet-5-6");
+    expect(inv.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("anthropic/claude-sonnet-5-6");
+    expect(inv.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("anthropic/claude-sonnet-5-6");
+    expect(inv.env.ANTHROPIC_DEFAULT_FABLE_MODEL).toBe("anthropic/claude-sonnet-5-6");
+    expect(inv.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("anthropic/claude-sonnet-5-6");
+    expect(inv.args).toContain("anthropic/claude-sonnet-5-6");
   });
 
   it("refuses malformed JSON in user, project, or managed settings files instead of skipping", () => {
@@ -366,7 +366,7 @@ describe("claude adapter and settings preflight", () => {
       managedDirOverride: sb.managedDir,
       forwardedArgs: ["--settings", "clean.json"],
     });
-    expect(ok.args).toEqual(["--model", "anthropic/claude-opus-5-5", "--settings", "clean.json"]);
+    expect(ok.args).toEqual(["--model", "anthropic/claude-opus-5-6", "--settings", "clean.json"]);
   });
 
   it("treats ~/.claude/settings.json as user settings even when $HOME is a symlink and cwd is its realpath (issue #5 item 1)", () => {

@@ -56,7 +56,7 @@ const VALID_STD_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
 const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
 const BUILTIN_DISPLAY_DEFAULTS: Record<ConfigHarnessName, { model: string; effort: string }> = {
-  claude: { model: "tiered (opus-5-5 / sonnet-5-5 / haiku-5-5 / fable-5-2)", effort: "(claude default)" },
+  claude: { model: "tiered (opus-5-6 / sonnet-5-6 / haiku-5-5 / fable-5-2)", effort: "(claude default)" },
   codex: { model: "openai/gpt-6.3-astra", effort: "low" },
   dsh: { model: "qwen/qwen3.8-flash", effort: "high" },
   opencode: { model: "deepseek/deepseek-v4-pro-0813", effort: "-" },
@@ -71,9 +71,9 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
 {
   "defaults": {
     "claude": {
-      // Built-in tiers: opus-5-5 / sonnet-5-5 / haiku-5-5 / fable-5-2.
+      // Built-in tiers: opus-5-6 / sonnet-5-6 / haiku-5-5 / fable-5-2.
       // Uncomment "model" to pin all roles to one model:
-      // "model": "anthropic/claude-sonnet-5-5",
+      // "model": "anthropic/claude-sonnet-5-6",
       // "effort": "high"
     },
     "codex": {
@@ -96,7 +96,7 @@ export const COMMENTED_CONFIG_TEMPLATE = `// BeLive AI Hub CLI defaults (~/.aihu
   // planner / reviewer / verifier accept api:<model> or read-only CLI backends (codex / claude / agy)
   // "flow": {
   //   "preset": "balanced",
-  //   "planner": "api:anthropic/claude-opus-5-5@medium",
+  //   "planner": "api:anthropic/claude-opus-5-6@medium",
   //   "reviewer": "api:openai/gpt-6.3-astra@medium",
   //   "implementer": "auto",
   //   "verifier": "api:google/gemini-helium@medium",

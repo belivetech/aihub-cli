@@ -41,7 +41,7 @@ const SAMPLE_ROLES: {
   implementer: RoleSpec;
   verifier: RoleSpec;
 } = {
-  planner: { backend: "api", model: "anthropic/claude-opus-5-5" },
+  planner: { backend: "api", model: "anthropic/claude-opus-5-6" },
   reviewer: { backend: "api", model: "openai/gpt-6.2-sol" },
   implementer: { backend: "codex", model: "openai/gpt-6.2-sol", effort: "low" },
   verifier: { backend: "api", model: "google/gemini-4-argon" },

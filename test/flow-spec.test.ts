@@ -23,18 +23,18 @@ import { scrubSecrets } from "../src/redact.js";
 
 describe("flow spec: role parsing & presets", () => {
   it("parses api, cli, effort, and auto role specs", () => {
-    expect(parseRoleSpec("api:anthropic/claude-opus-5-5")).toEqual({
+    expect(parseRoleSpec("api:anthropic/claude-opus-5-6")).toEqual({
       backend: "api",
-      model: "anthropic/claude-opus-5-5",
+      model: "anthropic/claude-opus-5-6",
     });
     expect(parseRoleSpec("codex:openai/gpt-6.2-sol@low")).toEqual({
       backend: "codex",
       model: "openai/gpt-6.2-sol",
       effort: "low",
     });
-    expect(parseRoleSpec("claude:anthropic/claude-sonnet-5-5@max")).toEqual({
+    expect(parseRoleSpec("claude:anthropic/claude-sonnet-5-6@max")).toEqual({
       backend: "claude",
-      model: "anthropic/claude-sonnet-5-5",
+      model: "anthropic/claude-sonnet-5-6",
       effort: "max",
     });
     expect(parseRoleSpec("auto")).toEqual({ backend: "auto" });
@@ -58,20 +58,20 @@ describe("flow spec: role parsing & presets", () => {
       backend: "api", model: "google/gemini-helium", effort: "minimal",
     });
     expect(() => parseRoleSpec("codex:openai/gpt-6.3-astra@minimal")).toThrow(/effort/i);
-    expect(() => parseRoleSpec("claude:anthropic/claude-sonnet-5-5@minimal")).toThrow(/effort/i);
+    expect(() => parseRoleSpec("claude:anthropic/claude-sonnet-5-6@minimal")).toThrow(/effort/i);
     expect(() => parseRoleSpec("agy:gemini-helium@minimal")).toThrow(/effort/i);
   });
 
   it("exposes live-verified balanced (medium) and thorough (high) presets using gemini-helium", () => {
     expect(Object.keys(BUILTIN_PRESETS).sort()).toEqual(["balanced", "thorough"]);
     const balanced = getPreset("balanced");
-    expect(balanced.planner).toEqual({ backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" });
+    expect(balanced.planner).toEqual({ backend: "api", model: "anthropic/claude-opus-5-6", effort: "medium" });
     expect(balanced.reviewer).toEqual({ backend: "api", model: "openai/gpt-6.3-astra", effort: "medium" });
     expect(balanced.verifier).toEqual({ backend: "api", model: "google/gemini-helium", effort: "medium" });
     expect(balanced.implementer).toEqual({ backend: "auto" });
 
     const thorough = getPreset("thorough");
-    expect(thorough.planner).toEqual({ backend: "api", model: "anthropic/claude-opus-5-5", effort: "high" });
+    expect(thorough.planner).toEqual({ backend: "api", model: "anthropic/claude-opus-5-6", effort: "high" });
     expect(thorough.reviewer).toEqual({ backend: "api", model: "openai/gpt-6.3-astra", effort: "high" });
     expect(thorough.verifier).toEqual({ backend: "api", model: "anthropic/claude-fable-5-2", effort: "high" });
     expect(thorough.implementer).toEqual({ backend: "auto", effort: "high" });
@@ -85,7 +85,7 @@ describe("flow spec: role parsing & presets", () => {
     );
     expect(resolved).toEqual({
       backend: "claude",
-      model: "anthropic/claude-opus-5-5",
+      model: "anthropic/claude-opus-5-6",
       effort: "high",
     });
 
@@ -133,7 +133,7 @@ describe("flow spec: role parsing & presets", () => {
       ),
     ).toEqual({
       backend: "claude",
-      model: "anthropic/claude-opus-5-5",
+      model: "anthropic/claude-opus-5-6",
       effort: "max",
     });
 

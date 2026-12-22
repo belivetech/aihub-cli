@@ -55,12 +55,12 @@ const UNSET_PARENT_ENV_KEYS = [
 ] as const;
 
 export const CLAUDE_DEFAULT_TIERED_ROLES = {
-  sessionModel: "anthropic/claude-opus-5-5",
-  opus: "anthropic/claude-opus-5-5",
-  sonnet: "anthropic/claude-sonnet-5-5",
+  sessionModel: "anthropic/claude-opus-5-6",
+  opus: "anthropic/claude-opus-5-6",
+  sonnet: "anthropic/claude-sonnet-5-6",
   haiku: "anthropic/claude-haiku-5-5",
   fable: "anthropic/claude-fable-5-2",
-  subagent: "anthropic/claude-sonnet-5-5",
+  subagent: "anthropic/claude-sonnet-5-6",
 } as const;
 
 export interface ClaudeSettingsInspectionOptions {
