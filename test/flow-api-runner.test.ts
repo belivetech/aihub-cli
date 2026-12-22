@@ -67,7 +67,7 @@ describe("flow api-runner", () => {
         JSON.stringify({
           data: [
             {
-              id: "anthropic/claude-opus-5-5",
+              id: "anthropic/claude-opus-5-6",
               supported_parameters: ["tools", "reasoning"],
               pricing: { prompt: "0.000004", completion: "0.00002" },
             },
@@ -82,8 +82,8 @@ describe("flow api-runner", () => {
     });
 
     const models = await fetchCatalogueModels(origin);
-    expect(models.get("anthropic/claude-opus-5-5")?.supportsTools).toBe(true);
-    expect(models.get("anthropic/claude-opus-5-5")?.pricing?.promptPerToken).toBe(0.000004);
+    expect(models.get("anthropic/claude-opus-5-6")?.supportsTools).toBe(true);
+    expect(models.get("anthropic/claude-opus-5-6")?.pricing?.promptPerToken).toBe(0.000004);
     expect(models.get("google/gemini-4-hydrogen")?.supportsTools).toBe(false);
   });
 
@@ -104,7 +104,7 @@ describe("flow api-runner", () => {
               pricing: { prompt: "0.000008", completion: "0.00004", cached_prompt: "0.0000004" },
             },
             {
-              id: "anthropic/claude-opus-5-5",
+              id: "anthropic/claude-opus-5-6",
               supported_parameters: ["tools"],
               pricing: { prompt: "0.000004", completion: "0.00002", input_cache_read: "" },
             },
@@ -115,7 +115,7 @@ describe("flow api-runner", () => {
     const models = await fetchCatalogueModels(origin);
     expect(models.get("google/gemini-helium")?.pricing?.cachedPromptPerToken).toBe(0.000000075);
     expect(models.get("openai/gpt-6.3-astra")?.pricing?.cachedPromptPerToken).toBe(0.0000004);
-    expect(models.get("anthropic/claude-opus-5-5")?.pricing?.cachedPromptPerToken).toBeUndefined();
+    expect(models.get("anthropic/claude-opus-5-6")?.pricing?.cachedPromptPerToken).toBeUndefined();
   });
 
   it("prices cached prompt tokens at the cache-read rate and clamps cached to prompt tokens", () => {
@@ -281,7 +281,7 @@ describe("flow api-runner", () => {
         round: 1,
         apiOrigin: origin,
         apiKey: "sk-tokenhub-live-supersecret999",
-        model: "anthropic/claude-opus-5-5",
+        model: "anthropic/claude-opus-5-6",
         pricing: { promptPerToken: 0.000004, completionPerToken: 0.00002 },
         systemPrompt: "Plan",
         userPrompt: "Build feature",
@@ -418,7 +418,7 @@ describe("flow api-runner", () => {
       round: 1,
       apiOrigin: origin,
       apiKey: "sk-tokenhub-live-testkey",
-      model: "anthropic/claude-opus-5-5",
+      model: "anthropic/claude-opus-5-6",
       effort: "medium",
       systemPrompt: "Review",
       userPrompt: "Plan",

@@ -40,8 +40,8 @@ export const BUILTIN_ENVS: Record<"prod", { apiOrigin: string; consoleOrigin: st
 };
 
 export const DEFAULT_CATALOGUE_MODELS = [
-  "anthropic/claude-opus-5-5",
-  "anthropic/claude-sonnet-5-5",
+  "anthropic/claude-opus-5-6",
+  "anthropic/claude-sonnet-5-6",
   "anthropic/claude-haiku-5-5",
   "anthropic/claude-fable-5-2",
   "openai/gpt-6.3-astra",

@@ -95,8 +95,8 @@ aihub flow resume --last
 
 | Preset | Planner (`api:`) | Reviewer (`api:`) | Implementer (`auto` via `aihub` adapter) | Verifier (`api:`) |
 | --- | --- | --- | --- | --- |
-| `balanced` *(default)* | `anthropic/claude-opus-5-5@medium` | `openai/gpt-6.3-astra@medium` | `auto` (`medium` default; inherits `config.jsonc`) | `google/gemini-helium@medium` |
-| `thorough` | `anthropic/claude-opus-5-5@high` | `openai/gpt-6.3-astra@high` | `auto@high` (`high` forced) | `anthropic/claude-fable-5-2@high` |
+| `balanced` *(default)* | `anthropic/claude-opus-5-6@medium` | `openai/gpt-6.3-astra@medium` | `auto` (`medium` default; inherits `config.jsonc`) | `google/gemini-helium@medium` |
+| `thorough` | `anthropic/claude-opus-5-6@high` | `openai/gpt-6.3-astra@high` | `auto@high` (`high` forced) | `anthropic/claude-fable-5-2@high` |
 
 - **How `auto` works:** `auto` scans `PATH` in priority order (`codex` → `claude` → `opencode` → `dsh` → `agy`), picks the first installed CLI, and launches it **through `aihub`'s own adapter** (for example `aihub codex` with isolated `CODEX_HOME=~/.aihub/codex/prod`, or `aihub claude` / `aihub agy`) routed to BeLive AI Hub using your AI Hub key — never your personal vendor login. On `balanced` (`auto`), it inherits your saved `defaults.<cli>.model` and `defaults.<cli>.effort` from `~/.aihub/config.jsonc` (falling back to `medium` on `codex`/`claude`/`agy`). On `thorough` (`auto@high`), `high` effort is forced while still inheriting any saved model for that CLI.
 
@@ -112,7 +112,7 @@ You can change any role in three ways (precedence per role: **CLI flag > saved `
 2. **Saved defaults in `~/.aihub/config.jsonc`:**
    ```bash
    aihub config set flow.preset thorough
-   aihub config set flow.planner api:anthropic/claude-opus-5-5@high
+   aihub config set flow.planner api:anthropic/claude-opus-5-6@high
    aihub config set flow.reviewer api:deepseek/deepseek-v4-pro-0813
    aihub config set flow.implementer codex:openai/gpt-6.3-astra@high
    aihub config set flow.verifier api:google/gemini-helium@medium
@@ -122,9 +122,9 @@ You can change any role in three ways (precedence per role: **CLI flag > saved `
 3. **One-off CLI flags per run:**
    ```bash
    aihub flow "Add CSV export" \
-     --planner api:anthropic/claude-opus-5-5@medium \
+     --planner api:anthropic/claude-opus-5-6@medium \
      --reviewer api:deepseek/deepseek-v4-pro-0813 \
-     --implementer claude:anthropic/claude-sonnet-5-5@high \
+     --implementer claude:anthropic/claude-sonnet-5-6@high \
      --verifier api:qwen/qwen3.8-max
    ```
 
@@ -262,7 +262,7 @@ Tips:
 
 | Launcher | Isolation mechanism | Shares existing harness state? | Notes |
 | --- | --- | --- | --- |
-| `aihub claude` | Child `env` + non-secret `--settings <json>` override | **Yes** — shares `~/.claude` | Tiered role defaults (`opus-5-5`, `sonnet-5-5`, `haiku-5-5`, `fable-5-2`), or pass `--model <id>` to pin all roles to one model. Sets `CLAUDE_CODE_ATTRIBUTION_HEADER=0` and `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`. Refuses on managed/project auth overrides or user secret helpers. MDM/server-delivered Claude policy is not locally inspectable. |
+| `aihub claude` | Child `env` + non-secret `--settings <json>` override | **Yes** — shares `~/.claude` | Tiered role defaults (`opus-5-6`, `sonnet-5-6`, `haiku-5-5`, `fable-5-2`), or pass `--model <id>` to pin all roles to one model. Sets `CLAUDE_CODE_ATTRIBUTION_HEADER=0` and `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`. Refuses on managed/project auth overrides or user secret helpers. MDM/server-delivered Claude policy is not locally inspectable. |
 | `aihub codex` | Static per-env `CODEX_HOME=~/.aihub/codex/<env>` + `-m` / `-c` launch flags | **No** — does not read `~/.codex` | Concurrent-safe across sessions with different `--model` / `--effort` flags. Pass ad-hoc Codex config via `-c key=value`. |
 | `aihub dsh` | Static per-env `DSH_HOME=~/.aihub/dsh/<env>` (`cordis.patch.yml`) + per-launch `0600` `--patch` override for `--model`/`--effort` | **No** — does not read `~/.deepseek-harness` | Defaults to `dsh tui` (pass `headless`, `web`, or `--profile <name>` to pick another profile). Unsets `DEEPSEEK_API_KEY` so `dsh-web-search-deepseek` never leaks keys to `api.deepseek.com`. |
 | `aihub opencode` | Runtime `OPENCODE_CONFIG_CONTENT` JSON override referencing `{env:BELIVE_TOKENHUB_API_KEY}` | **Yes** — preserves `~/.config/opencode` and project `opencode.json` without editing them | Routes `tokenhub/<author/slug>` through `@ai-sdk/openai-compatible` over `/api/v1/chat/completions`; never writes raw keys to disk or config JSON. |

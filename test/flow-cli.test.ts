@@ -28,9 +28,9 @@ function initGitRepo(dir: string): void {
 
 const MOCK_CATALOGUE = new Map<string, CatalogueModelInfo>([
   [
-    "anthropic/claude-opus-5-5",
+    "anthropic/claude-opus-5-6",
     {
-      id: "anthropic/claude-opus-5-5",
+      id: "anthropic/claude-opus-5-6",
       supportsTools: true,
       retiringOn: null,
       pricing: { promptPerToken: 0.000004, completionPerToken: 0.00002 },
@@ -305,8 +305,8 @@ describe("aihub flow CLI command & preflight", () => {
       retiringOn: null,
       pricing: { promptPerToken: 0.0000024, completionPerToken: 0.0000048 },
     });
-    cat.set("anthropic/claude-sonnet-5-5", {
-      id: "anthropic/claude-sonnet-5-5",
+    cat.set("anthropic/claude-sonnet-5-6", {
+      id: "anthropic/claude-sonnet-5-6",
       supportsTools: true,
       retiringOn: null,
       pricing: { promptPerToken: 0.000002, completionPerToken: 0.00001 },
@@ -342,10 +342,10 @@ describe("aihub flow CLI command & preflight", () => {
     // 2. Direct picker test: filter by substring, keep current via Enter, pick implementer from catalogue list, trigger same-family warning, save=yes
     const answers = [
       "", // planner backend: Enter keeps api
-      "", // planner model: Enter keeps anthropic/claude-opus-5-5
+      "", // planner model: Enter keeps anthropic/claude-opus-5-6
       "", // reviewer backend: Enter keeps api
       "sonnet", // reviewer: filter by 'sonnet'
-      "1", // reviewer: pick anthropic/claude-sonnet-5-5 (same family as planner -> warning!)
+      "1", // reviewer: pick anthropic/claude-sonnet-5-6 (same family as planner -> warning!)
       "", // implementer CLI: Enter keeps codex
       "gpt-6.2", // implementer model: filter live catalogue list
       "1", // implementer model: pick openai/gpt-6.2-sol from catalogue
@@ -360,7 +360,7 @@ describe("aihub flow CLI command & preflight", () => {
     const pickRes = await runFlowModelPicker({
       aihubHome,
       currentRoles: {
-        planner: { backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" },
+        planner: { backend: "api", model: "anthropic/claude-opus-5-6", effort: "medium" },
         reviewer: { backend: "api", model: "openai/gpt-6.2-sol", effort: "medium" },
         implementer: { backend: "codex", model: "openai/gpt-6.2-sol", effort: "medium" },
         verifier: { backend: "api", model: "google/gemini-4-hydrogen", effort: "medium" },
@@ -372,8 +372,8 @@ describe("aihub flow CLI command & preflight", () => {
     });
 
     expect(pickRes.saved).toBe(true);
-    expect(pickRes.roles.planner.model).toBe("anthropic/claude-opus-5-5");
-    expect(pickRes.roles.reviewer.model).toBe("anthropic/claude-sonnet-5-5");
+    expect(pickRes.roles.planner.model).toBe("anthropic/claude-opus-5-6");
+    expect(pickRes.roles.reviewer.model).toBe("anthropic/claude-sonnet-5-6");
     expect(pickRes.roles.implementer).toEqual({ backend: "codex", model: "openai/gpt-6.2-sol", effort: "medium" });
     expect(pickRes.roles.verifier.model).toBe("deepseek/deepseek-v4-pro");
     expect(pickRes.warnings.some((w) => w.includes("same model family"))).toBe(true);
@@ -381,7 +381,7 @@ describe("aihub flow CLI command & preflight", () => {
     expect(out.join("")).not.toContain("example/no-tools-model");
 
     const savedCfg = loadUserConfig(aihubHome);
-    expect(savedCfg.flow?.reviewer).toBe("api:anthropic/claude-sonnet-5-5@medium");
+    expect(savedCfg.flow?.reviewer).toBe("api:anthropic/claude-sonnet-5-6@medium");
     expect(savedCfg.flow?.verifier).toBe("api:deepseek/deepseek-v4-pro@medium");
     expect(savedCfg.flow?.implementer).toBe("codex:openai/gpt-6.2-sol@medium");
 
@@ -444,7 +444,7 @@ describe("aihub flow CLI command & preflight", () => {
     expect(code).toBe(0);
     expect(nsOut.join("")).toContain("planner     = api:openai/gpt-6.2-sol@medium (flag)");
     // Config still has the previous saved planner (not overwritten)
-    expect(loadUserConfig(aihubHome).flow?.planner).toBe("api:anthropic/claude-opus-5-5@medium");
+    expect(loadUserConfig(aihubHome).flow?.planner).toBe("api:anthropic/claude-opus-5-6@medium");
   });
 
   it("supports mixed CLI/API roles in preflight, validates codex/claude catalogue IDs, enforces CLI-planner --verify-cmd & agy startup guard, and lets picker switch backends", async () => {
@@ -658,7 +658,7 @@ describe("aihub flow CLI command & preflight", () => {
     const swRes = await runFlowModelPicker({
       aihubHome,
       currentRoles: {
-        planner: { backend: "api", model: "anthropic/claude-opus-5-5", effort: "medium" },
+        planner: { backend: "api", model: "anthropic/claude-opus-5-6", effort: "medium" },
         reviewer: { backend: "api", model: "openai/gpt-6.2-sol", effort: "medium" },
         implementer: { backend: "codex", model: "openai/gpt-6.2-sol", effort: "medium" },
         verifier: { backend: "api", model: "google/gemini-4-hydrogen", effort: "medium" },

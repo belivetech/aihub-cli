@@ -31,7 +31,7 @@ function initGitRepo(dir: string): void {
 }
 
 const ROLES = {
-  planner: { backend: "api" as const, model: "anthropic/claude-opus-5-5" },
+  planner: { backend: "api" as const, model: "anthropic/claude-opus-5-6" },
   reviewer: { backend: "api" as const, model: "openai/gpt-6.2-sol" },
   implementer: { backend: "codex" as const, model: "openai/gpt-6.2-sol", effort: "low" },
   verifier: { backend: "api" as const, model: "google/gemini-4-argon" },

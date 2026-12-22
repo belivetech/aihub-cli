@@ -96,7 +96,7 @@ describe("flow cli-runner", () => {
     const bin = makeStubBin(tmp, "claude", `printf '%s\n' "$@" > "${argsOut}"\necho "done"`);
 
     const res = await runCliStage({
-      role: { backend: "claude", model: "anthropic/claude-opus-5-5", effort: "medium" },
+      role: { backend: "claude", model: "anthropic/claude-opus-5-6", effort: "medium" },
       binPath: bin,
       aihubHome,
       homeDir: tmp,

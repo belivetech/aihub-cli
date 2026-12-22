@@ -197,7 +197,7 @@ describe("aihub doctor", () => {
     const msgReq = posts.find((r) => r.url === "/api/v1/messages")!;
     expect(msgReq.headers.authorization).toBe(`Bearer ${secret}`);
     expect(JSON.parse(msgReq.body)).toMatchObject({
-      model: "anthropic/claude-opus-5-5",
+      model: "anthropic/claude-opus-5-6",
       max_tokens: 1,
     });
 
