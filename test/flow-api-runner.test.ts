@@ -6,6 +6,8 @@ import {
   extractJsonObject,
   fetchCatalogueModels,
   runApiAgent,
+  supportsExplicitPromptCaching,
+  withClaudeCacheBreakpoints,
 } from "../src/flow/api-runner.js";
 import { normalizeReviewVerdict } from "../src/flow/spec.js";
 import type { RepoToolset } from "../src/flow/repo-tools.js";
@@ -432,5 +434,195 @@ describe("flow api-runner", () => {
     expect(seenAssistantMessages[0]?.reasoning_details).toEqual([
       { type: "reasoning.text", text: "checking src/app.ts first", signature: "sig_abc123" },
     ]);
+  });
+
+  it("parses cache-write pricing from cache_write with input_cache_write fallback and prices cache writes accurately", async () => {
+    const origin = await startMockGateway((_req, _body, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: "anthropic/claude-opus-5-6",
+              supported_parameters: ["tools"],
+              pricing: {
+                prompt: "0.000004",
+                completion: "0.00002",
+                input_cache_read: "0.0000002",
+                cache_write: "0.000005",
+              },
+            },
+            {
+              id: "anthropic/claude-sonnet-5-6",
+              supported_parameters: ["tools"],
+              pricing: {
+                prompt: "0.000002",
+                completion: "0.00001",
+                cached_prompt: "0.0000001",
+                input_cache_write: "0.0000025",
+              },
+            },
+          ],
+        }),
+      );
+    });
+    const models = await fetchCatalogueModels(origin);
+    const opus = models.get("anthropic/claude-opus-5-6")?.pricing;
+    const sonnet = models.get("anthropic/claude-sonnet-5-6")?.pricing;
+    expect(opus?.cacheWritePerToken).toBe(0.000005);
+    expect(sonnet?.cacheWritePerToken).toBe(0.0000025);
+
+    // Exact partition: 100,000 prompt = 70,000 read + 25,000 write + 5,000 uncached; 1,000 completion
+    expect(estimateCallUsd(opus, 100_000, 1_000, 70_000, 25_000)).toBeCloseTo(
+      5_000 * 0.000004 + 70_000 * 0.0000002 + 25_000 * 0.000005 + 1_000 * 0.00002,
+      10,
+    );
+    // Overflow clamping: cached + cacheWrite > prompt never goes negative
+    expect(estimateCallUsd(opus, 100, 0, 80, 50)).toBeCloseTo(80 * 0.0000002 + 20 * 0.000005, 12);
+    // Missing cacheWritePerToken falls back to promptPerToken
+    expect(
+      estimateCallUsd({ promptPerToken: 0.000004, completionPerToken: 0.00002, cachedPromptPerToken: 0.0000002 }, 100, 0, 60, 30),
+    ).toBeCloseTo(60 * 0.0000002 + 40 * 0.000004, 12);
+    // NaN / negative inputs clamped to 0
+    expect(estimateCallUsd(opus, Number.NaN, -10, -5, Number.POSITIVE_INFINITY)).toBe(0);
+  });
+
+  it("enables explicit prompt caching only for anthropic/claude-* models and slides up to 3 breakpoints", async () => {
+    expect(supportsExplicitPromptCaching("anthropic/claude-opus-5-6")).toBe(true);
+    expect(supportsExplicitPromptCaching("anthropic/claude-sonnet-5-6")).toBe(true);
+    expect(supportsExplicitPromptCaching("openai/gpt-6.3-astra")).toBe(false);
+    expect(supportsExplicitPromptCaching("google/gemini-helium")).toBe(false);
+    expect(supportsExplicitPromptCaching("qwen/qwen3.8-max-0902")).toBe(false);
+
+    // Empty tool content is skipped when locating the tail breakpoint
+    const skipEmpty = withClaudeCacheBreakpoints(
+      [
+        { role: "system", content: "sys" },
+        { role: "user", content: "plan" },
+        { role: "assistant", content: null, tool_calls: [{ id: "1", type: "function", function: { name: "read_file", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "1", content: "file-body" },
+        { role: "tool", tool_call_id: "2", content: "" },
+      ],
+      1,
+    );
+    expect(skipEmpty.tailBreakpointIdx).toBe(3);
+
+    const seenPayloads: Array<{ messages: Array<Record<string, unknown>>; tools?: unknown[] }> = [];
+    let turn = 0;
+    const origin = await startMockGateway((_req, body, res) => {
+      turn++;
+      seenPayloads.push(JSON.parse(body));
+      res.writeHead(200, { "content-type": "application/json", "x-generation-id": `gen_${turn}` });
+      if (turn === 1) {
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "t1", type: "function", function: { name: "read_file", arguments: '{"path":"a.ts"}' } }] } }],
+            usage: { prompt_tokens: 5_000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 4_900 } },
+          }),
+        );
+        return;
+      }
+      if (turn === 2) {
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "t2", type: "function", function: { name: "read_file", arguments: '{"path":"b.ts"}' } }] } }],
+            usage: { prompt_tokens: 8_000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 4_900, cache_write_tokens: 3_000 } },
+          }),
+        );
+        return;
+      }
+      if (turn === 3) {
+        // Return malformed JSON so turn 4 is a JSON repair call (allowTools = false)
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { role: "assistant", content: "not json" } }],
+            usage: { prompt_tokens: 10_000, completion_tokens: 50, prompt_tokens_details: { cached_tokens: 7_900, cache_write_tokens: 2_000 } },
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: '{"verdict":"approve","summary":"ok","findings":[]}' } }],
+          usage: { prompt_tokens: 10_200, completion_tokens: 40, prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 } },
+        }),
+      );
+    });
+
+    const opusPricing = {
+      promptPerToken: 0.000004,
+      completionPerToken: 0.00002,
+      cachedPromptPerToken: 0.0000002,
+      cacheWritePerToken: 0.000005,
+    };
+    const res = await runApiAgent({
+      stage: "mcp_review_plan",
+      round: 1,
+      apiOrigin: origin,
+      apiKey: "sk-tokenhub-live-testkey",
+      model: "anthropic/claude-opus-5-6",
+      pricing: opusPricing,
+      systemPrompt: "Review",
+      userPrompt: "Plan body",
+      toolset: dummyTools,
+      maxTurns: 6,
+      expectJson: true,
+      validateJson: normalizeReviewVerdict,
+    });
+
+    expect(res.parsedJson?.verdict).toBe("approve");
+    expect(seenPayloads).toHaveLength(4);
+
+    const markedIndices = (msgs: Array<Record<string, unknown>>) =>
+      msgs
+        .map((m, i) =>
+          Array.isArray(m.content) && m.content.some((p: Record<string, unknown>) => p.cache_control !== undefined) ? i : -1,
+        )
+        .filter((i) => i >= 0);
+
+    // Turn 1: [sys(0), user(1)] -> marks user(1)
+    expect(markedIndices(seenPayloads[0]!.messages)).toEqual([1]);
+    // Turn 2: [sys(0), user(1), asst(2), tool(3)] -> marks user(1), tool(3)
+    expect(markedIndices(seenPayloads[1]!.messages)).toEqual([1, 3]);
+    // Turn 3: [sys(0), user(1), asst(2), tool(3), asst(4), tool(5)] -> marks user(1), tool(3), tool(5) (max 3)
+    expect(markedIndices(seenPayloads[2]!.messages)).toEqual([1, 3, 5]);
+    // Turn 4 (repair, allowTools=false): tools omitted, zero cache_control markers sent
+    expect(seenPayloads[3]!.tools).toBeUndefined();
+    expect(markedIndices(seenPayloads[3]!.messages)).toEqual([]);
+
+    expect(res.cost.cachedTokens).toBe(12_800);
+    expect(res.cost.cacheWriteTokens).toBe(9_900);
+    const expectedUsd =
+      estimateCallUsd(opusPricing, 5_000, 100, 0, 4_900) +
+      estimateCallUsd(opusPricing, 8_000, 100, 4_900, 3_000) +
+      estimateCallUsd(opusPricing, 10_000, 50, 7_900, 2_000) +
+      estimateCallUsd(opusPricing, 10_200, 40, 0, 0);
+    expect(res.cost.estimatedUsd).toBeCloseTo(expectedUsd, 10);
+  });
+
+  it("never sends cache_control for non-Claude models", async () => {
+    let rawBody = "";
+    const origin = await startMockGateway((_req, body, res) => {
+      rawBody = body;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: "done" } }],
+          usage: { prompt_tokens: 500, completion_tokens: 10 },
+        }),
+      );
+    });
+    await runApiAgent({
+      stage: "mcp_review_plan",
+      round: 1,
+      apiOrigin: origin,
+      apiKey: "sk-tokenhub-live-testkey",
+      model: "openai/gpt-6.3-astra",
+      systemPrompt: "Review",
+      userPrompt: "Plan",
+      toolset: dummyTools,
+      maxTurns: 3,
+    });
+    expect(rawBody).not.toContain("cache_control");
   });
 });

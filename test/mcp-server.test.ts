@@ -335,7 +335,11 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
             },
           },
         ],
-        usage: { prompt_tokens: 100, completion_tokens: 50, prompt_tokens_details: { cached_tokens: 10 } },
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 50,
+          prompt_tokens_details: { cached_tokens: 10, cache_write_tokens: 20 },
+        },
       };
     });
 
@@ -434,6 +438,7 @@ describe("aihub mcp verification rules, redaction, limits & stdio JSON-RPC serve
     expect(usage.prompt_tokens).toBe(100);
     expect(usage.completion_tokens).toBe(50);
     expect(usage.cached_tokens).toBe(10);
+    expect(usage.cache_write_tokens).toBe(20);
     expect(usage.pricing_known).toBe(true);
     expect(Number(usage.estimated_usd)).toBeGreaterThan(0);
 

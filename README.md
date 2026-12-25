@@ -255,7 +255,7 @@ Tips:
 - **Tiny fix:** drop step 2. Steps 3 and 4 still give you an independent verification.
 - **Superseded command:** pass `required_checks_override` (a non-empty list) to `aihub_verify_diff` instead of silently dropping the command.
 - **Not a pass:** `unverified` means evidence is missing, stale, or there is no patch to review. Rerun the checks; do not proceed.
-- **Cost:** `--max-usd` is an estimated cap (default `3.00`). A heavy review can need a higher `max_usd` on that call. Each result's `usage` reports tokens, `estimated_usd` (cached prompt tokens priced at the catalogue cache-read rate; cache-write surcharges are not modelled) and `generation_ids` for exact charges on the Activity page. Native harness token counters do not include these calls.
+- **Cost:** `--max-usd` is an estimated cap (default `3.00`). A heavy review can need a higher `max_usd` on that call. Each result's `usage` reports tokens (`prompt_tokens`, `cached_tokens`, `cache_write_tokens`, `completion_tokens`), `estimated_usd` (cached reads and cache writes priced at the catalogue rates; Claude models automatically send sliding ephemeral `cache_control` breakpoints across multi-turn tool loops) and `generation_ids` for exact charges on the Activity page. Native harness token counters do not include these calls.
 - **Whole loop run for you:** use `aihub flow` for plan, review, implement, verify with approval pauses.
 
 ## Isolation and security boundaries

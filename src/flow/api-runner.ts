@@ -114,26 +114,98 @@ export interface RunApiAgentResult<T = unknown> {
 }
 
 /**
- * Estimate one call's USD cost. `prompt_tokens` includes cached tokens (OpenAI usage convention),
- * so cached tokens are priced at the catalogue cache-read rate and only the remainder at the full
- * prompt rate. Without a published cache-read rate, all prompt tokens use the full prompt rate.
- * Cache-write surcharges are not modelled.
+ * Whether explicit Anthropic `cache_control: { type: "ephemeral" }` breakpoints should be sent on
+ * `/api/v1/chat/completions`. Non-Claude models either cache implicitly or reject `cache_control`.
+ */
+export function supportsExplicitPromptCaching(model: string): boolean {
+  return model.trim().toLowerCase().startsWith("anthropic/claude-");
+}
+
+/**
+ * Returns a serialized copy of `messages` with at most 3 Anthropic `cache_control` breakpoints:
+ * 1. The initial non-empty `user` message (static `tools + system + initial prompt` prefix).
+ * 2. The previous turn's tail `user`/`tool` message (explicit cache-read anchor).
+ * 3. The current tail non-empty `user`/`tool` message (cache-write frontier for the next turn).
+ *
+ * The input array is never mutated. Total breakpoints never exceed 3 (Anthropic allows 4).
+ */
+export function withClaudeCacheBreakpoints(
+  messages: readonly ChatMessage[],
+  prevBreakpointIdx: number | null,
+): { messages: unknown[]; tailBreakpointIdx: number | null } {
+  const isMarkable = (idx: number): boolean => {
+    const m = messages[idx];
+    return (
+      m !== undefined &&
+      (m.role === "user" || m.role === "tool") &&
+      typeof m.content === "string" &&
+      m.content.length > 0
+    );
+  };
+
+  let initialUserIdx: number | null = null;
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]?.role === "user" && isMarkable(i)) {
+      initialUserIdx = i;
+      break;
+    }
+  }
+
+  let tailBreakpointIdx: number | null = null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (isMarkable(i)) {
+      tailBreakpointIdx = i;
+      break;
+    }
+  }
+
+  const indices = new Set<number>();
+  if (initialUserIdx !== null) indices.add(initialUserIdx);
+  if (prevBreakpointIdx !== null && isMarkable(prevBreakpointIdx)) indices.add(prevBreakpointIdx);
+  if (tailBreakpointIdx !== null) indices.add(tailBreakpointIdx);
+
+  const out = messages.map((m, idx) => {
+    if (!indices.has(idx) || typeof m.content !== "string") return m;
+    return {
+      ...m,
+      content: [
+        {
+          type: "text",
+          text: m.content,
+          cache_control: { type: "ephemeral" },
+        },
+      ],
+    };
+  });
+
+  return { messages: out, tailBreakpointIdx };
+}
+
+/**
+ * Estimate one call's USD cost. `prompt_tokens` is the full input partition
+ * (`uncached + cached_tokens + cache_write_tokens`), so cache reads are priced at the catalogue
+ * cache-read rate, cache writes at the catalogue cache-write rate, and the remainder at the full
+ * prompt rate. When either cache rate is absent, those tokens fall back to the full prompt rate.
  */
 export function estimateCallUsd(
   pricing: ModelPricing | null | undefined,
   promptTokens: number,
   completionTokens: number,
   cachedTokens = 0,
+  cacheWriteTokens = 0,
 ): number {
   if (!pricing) return 0;
-  const cachedRate = pricing.cachedPromptPerToken;
-  const cached =
-    cachedRate === undefined ? 0 : Math.min(Math.max(0, cachedTokens), Math.max(0, promptTokens));
-  const uncached = promptTokens - cached;
+  const safeNum = (v: number) => (Number.isFinite(v) && v > 0 ? v : 0);
+  const totalPrompt = safeNum(promptTokens);
+  const completion = safeNum(completionTokens);
+  const cached = Math.min(safeNum(cachedTokens), totalPrompt);
+  const cacheWrite = Math.min(safeNum(cacheWriteTokens), totalPrompt - cached);
+  const uncached = totalPrompt - cached - cacheWrite;
   return (
     uncached * pricing.promptPerToken +
-    cached * (cachedRate ?? pricing.promptPerToken) +
-    completionTokens * pricing.completionPerToken
+    cached * (pricing.cachedPromptPerToken ?? pricing.promptPerToken) +
+    cacheWrite * (pricing.cacheWritePerToken ?? pricing.promptPerToken) +
+    completion * pricing.completionPerToken
   );
 }
 
@@ -153,6 +225,7 @@ export async function runApiAgent<T = unknown>(
     promptTokens: 0,
     completionTokens: 0,
     cachedTokens: 0,
+    cacheWriteTokens: 0,
     estimatedUsd: 0,
     generationIds: [],
     elapsedMs: 0,
@@ -175,6 +248,8 @@ export async function runApiAgent<T = unknown>(
   let toolCallsCount = 0;
   let turnsUsed = 0;
   let finalText = "";
+  let prevCacheBreakpointIdx: number | null = null;
+  const useExplicitCaching = supportsExplicitPromptCaching(opts.model);
   const registeredToolNames = new Set(opts.toolset.definitions.map((d) => d.function.name));
 
   const buildTurnSignal = (): AbortSignal => {
@@ -202,9 +277,15 @@ export async function runApiAgent<T = unknown>(
     }
     const turnSignal = buildTurnSignal();
     turnsUsed++;
+    // Skip cache_control on allowTools=false turns (final forced turn / JSON repair): tools are
+    // omitted (breaking the tools-prefixed cache) and no turn follows to reuse a cache write.
+    const cacheView =
+      useExplicitCaching && allowTools
+        ? withClaudeCacheBreakpoints(messages, prevCacheBreakpointIdx)
+        : null;
     const payload: Record<string, unknown> = {
       model: opts.model,
-      messages,
+      messages: cacheView ? cacheView.messages : messages,
       stream: false,
     };
     if (allowTools && opts.toolset.definitions.length > 0) {
@@ -245,14 +326,21 @@ export async function runApiAgent<T = unknown>(
 
     const usage = body.usage as Record<string, unknown> | undefined;
     if (usage && typeof usage === "object") {
-      const pt = typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : 0;
-      const ct = typeof usage.completion_tokens === "number" ? usage.completion_tokens : 0;
+      const readCount = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+      const pt = readCount(usage.prompt_tokens);
+      const ct = readCount(usage.completion_tokens);
       const details = usage.prompt_tokens_details as Record<string, unknown> | undefined;
-      const cached = typeof details?.cached_tokens === "number" ? details.cached_tokens : 0;
+      const cached = readCount(details?.cached_tokens);
+      const cacheWrite = readCount(details?.cache_write_tokens);
       cost.promptTokens += pt;
       cost.completionTokens += ct;
       cost.cachedTokens += cached;
-      cost.estimatedUsd += estimateCallUsd(opts.pricing, pt, ct, cached);
+      cost.cacheWriteTokens = (cost.cacheWriteTokens ?? 0) + cacheWrite;
+      cost.estimatedUsd += estimateCallUsd(opts.pricing, pt, ct, cached, cacheWrite);
+    }
+
+    if (cacheView && cacheView.tailBreakpointIdx !== null) {
+      prevCacheBreakpointIdx = cacheView.tailBreakpointIdx;
     }
 
     const choices = Array.isArray(body.choices) ? body.choices : [];
