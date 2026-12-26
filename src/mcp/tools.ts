@@ -20,6 +20,8 @@ import {
   resolveWorkspaceUnderRoot,
   type PinnedWorkspace,
 } from "./snapshot.js";
+import { anchorFindings } from "./anchor.js";
+import { buildPlanDelta, formatPriorFindings, parsePriorFindings, type PriorFindingInput } from "./delta.js";
 
 export interface McpToolAnnotations {
   readOnlyHint: boolean;
@@ -95,6 +97,26 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         task: { type: "string", description: "Task description or ticket summary." },
         plan_md: { type: "string", description: "Implementation plan in Markdown." },
         round: { type: "integer", minimum: 1, description: "Optional review round number (default 1)." },
+        prior_plan_md: {
+          type: "string",
+          description: "Optional plan Markdown from the previous round; when supplied, the reviewer receives a compact diff of plan changes since the prior round.",
+        },
+        prior_findings: {
+          type: "array",
+          description: "Optional findings from the previous round so round 2+ reviews focus on verifying prior blockers/majors are resolved.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              severity: { type: "string" },
+              location: { type: "string" },
+              issue: { type: "string" },
+              suggestion: { type: "string" },
+            },
+            required: ["id", "severity", "location", "issue"],
+            additionalProperties: false,
+          },
+        },
         max_usd: {
           type: "number",
           exclusiveMinimum: 0,
@@ -368,7 +390,11 @@ export async function executeMcpTool(
   }
 
   if (toolName === "aihub_review_plan") {
-    assertNoForbiddenKeys(args, ["model", "task", "plan_md", "round", "max_usd"], allowSubtree);
+    assertNoForbiddenKeys(
+      args,
+      ["model", "task", "plan_md", "round", "prior_plan_md", "prior_findings", "max_usd"],
+      allowSubtree,
+    );
     let rawModel: string | undefined;
     if (args.model !== undefined) {
       if (typeof args.model !== "string" || !args.model.trim()) {
@@ -399,6 +425,16 @@ export async function executeMcpTool(
               throw new Error("Parameter 'round' must be an integer >= 1.");
             })();
     const maxUsd = effectiveMaxUsd(args.max_usd, ctx.maxUsd);
+    let priorPlanRaw: string | undefined;
+    if (args.prior_plan_md !== undefined) {
+      if (typeof args.prior_plan_md !== "string") {
+        throw new Error("Parameter 'prior_plan_md' must be a string when provided.");
+      }
+      priorPlanRaw = args.prior_plan_md;
+    }
+    const priorFindings: PriorFindingInput[] | undefined =
+      args.prior_findings !== undefined ? parsePriorFindings(args.prior_findings) : undefined;
+
     const { model, effort } = parseModelWithEffort(rawModel);
     const modelInfo = await resolveCatalogueModel(ctx, model, signal, deadlineMs);
     const effectiveEffort =
@@ -407,6 +443,24 @@ export async function executeMcpTool(
     // Redact all caller-supplied text before outbound inference.
     const cleanTask = scrubFlowOutput(args.task, [ctx.apiKey]);
     const cleanPlan = scrubFlowOutput(args.plan_md, [ctx.apiKey]);
+    const cleanPriorPlan =
+      priorPlanRaw !== undefined ? scrubFlowOutput(priorPlanRaw, [ctx.apiKey]) : undefined;
+
+    const promptSections: string[] = [`Review round ${round}.`];
+    if (priorFindings !== undefined || cleanPriorPlan !== undefined) {
+      promptSections.push(
+        "Focus first on whether every prior blocker/major finding is resolved in the updated plan and whether the plan changes introduce any new regressions or gaps.",
+      );
+    }
+    promptSections.push("", "## Task", cleanTask);
+    if (priorFindings !== undefined) {
+      promptSections.push("", "## Prior Round Findings", formatPriorFindings(priorFindings, [ctx.apiKey]));
+    }
+    if (cleanPriorPlan !== undefined) {
+      const delta = buildPlanDelta(cleanPriorPlan, cleanPlan);
+      promptSections.push("", "## Plan Changes Since Prior Round", "```diff", delta, "```");
+    }
+    promptSections.push("", "## Proposed Plan", cleanPlan);
 
     const toolset = createRepoToolset(workspace.root, [ctx.apiKey]);
     const result = await runApiAgent<ReviewVerdict>({
@@ -418,15 +472,7 @@ export async function executeMcpTool(
       stage: "mcp_review_plan",
       round,
       systemPrompt: buildMcpReviewerSystemPrompt(),
-      userPrompt: [
-        `Review round ${round}.`,
-        "",
-        "## Task",
-        cleanTask,
-        "",
-        "## Proposed Plan",
-        cleanPlan,
-      ].join("\n"),
+      userPrompt: promptSections.join("\n"),
       toolset,
       maxTurns: ctx.maxTurns,
       timeoutMs: ctx.timeoutMs,
@@ -438,14 +484,17 @@ export async function executeMcpTool(
     });
 
     const verdict = result.parsedJson!;
+    const scrubbedFindings = verdict.findings.map((f) => ({
+      ...f,
+      issue: scrubFlowOutput(f.issue, [ctx.apiKey]),
+      ...(f.suggestion ? { suggestion: scrubFlowOutput(f.suggestion, [ctx.apiKey]) } : {}),
+    }));
+    const anchored = anchorFindings(workspace.root, scrubbedFindings);
     return {
       verdict: verdict.verdict,
       summary: scrubFlowOutput(verdict.summary, [ctx.apiKey]),
-      findings: verdict.findings.map((f) => ({
-        ...f,
-        issue: scrubFlowOutput(f.issue, [ctx.apiKey]),
-        ...(f.suggestion ? { suggestion: scrubFlowOutput(f.suggestion, [ctx.apiKey]) } : {}),
-      })),
+      findings: anchored.findings,
+      anchoring: anchored.summary,
       model: effectiveEffort ? `${model}@${effectiveEffort}` : model,
       usage: {
         prompt_tokens: result.cost.promptTokens,
@@ -568,6 +617,7 @@ export async function executeMcpTool(
         summary: "No evaluable acceptance criteria found in plan_md.",
         criteria: [],
         findings: [],
+        anchoring: { anchored: 0, unanchored: 0, uncheckable: 0 },
         unverified_reasons: ["no_evaluable_criteria"],
         forced_fail_reasons: [],
         model: modelLabel,
@@ -588,6 +638,7 @@ export async function executeMcpTool(
         summary: "No changes found against the pinned comparison base; nothing to verify.",
         criteria: [],
         findings: [],
+        anchoring: { anchored: 0, unanchored: 0, uncheckable: 0 },
         unverified_reasons: ["no_patch_to_review"],
         forced_fail_reasons: [],
         model: modelLabel,
@@ -759,6 +810,13 @@ export async function executeMcpTool(
       finalVerdict = "pass";
     }
 
+    const scrubbedVerifyFindings = modelVerdict.findings.map((f) => ({
+      ...f,
+      issue: scrubFlowOutput(f.issue, [ctx.apiKey]),
+      ...(f.suggestion ? { suggestion: scrubFlowOutput(f.suggestion, [ctx.apiKey]) } : {}),
+    }));
+    const anchoredVerify = anchorFindings(workspace.root, scrubbedVerifyFindings);
+
     return {
       verdict: finalVerdict,
       base_sha: endSnap.base_sha,
@@ -770,11 +828,8 @@ export async function executeMcpTool(
         ...c,
         evidence: scrubFlowOutput(c.evidence, [ctx.apiKey]),
       })),
-      findings: modelVerdict.findings.map((f) => ({
-        ...f,
-        issue: scrubFlowOutput(f.issue, [ctx.apiKey]),
-        ...(f.suggestion ? { suggestion: scrubFlowOutput(f.suggestion, [ctx.apiKey]) } : {}),
-      })),
+      findings: anchoredVerify.findings,
+      anchoring: anchoredVerify.summary,
       unverified_reasons: unverifiedReasons,
       forced_fail_reasons: forcedFailReasons,
       model: effectiveModelLabel,

@@ -156,8 +156,8 @@ aihub mcp [--cwd /path/to/worktree | --root /path/to/workspace] [--base-ref orig
 | Tool | Billable? | Purpose |
 | --- | --- | --- |
 | `aihub_diff_snapshot` | No (local only) | Computes canonical `diff_sha256` over committed-since-base + staged + unstaged + contained untracked files so test runs can be tied to the exact reviewed code. |
-| `aihub_review_plan` | Yes (AI Hub API) | Reviews `plan_md` against the pinned worktree using an explicit AI Hub model (`<model>[@effort]`, or saved `mcp.reviewer`) and read-only repo tools; returns `{ verdict, summary, findings, model, usage, turns, elapsed_ms }`. |
-| `aihub_verify_diff` | Yes (AI Hub API) | Verifies the filtered comparison diff and fresh `command_results` against `plan_md`'s `## Acceptance Criteria` and `## Verification Commands` using an explicit AI Hub model (`<model>[@effort]`, or saved `mcp.verifier`); returns `pass`, `fail`, or `unverified` with `unverified_reasons` and `forced_fail_reasons`. |
+| `aihub_review_plan` | Yes (AI Hub API) | Reviews `plan_md` against the pinned worktree using an explicit AI Hub model (`<model>[@effort]`, or saved `mcp.reviewer`) and read-only repo tools; supports optional `prior_plan_md` and `prior_findings` for focused round 2+ delta reviews, deterministically line-anchors every returned finding (`anchored: true \| false \| "uncheckable"`), and returns `{ verdict, summary, findings, anchoring, model, usage, turns, elapsed_ms }`. |
+| `aihub_verify_diff` | Yes (AI Hub API) | Verifies the filtered comparison diff and fresh `command_results` against `plan_md`'s `## Acceptance Criteria` and `## Verification Commands` using an explicit AI Hub model (`<model>[@effort]`, or saved `mcp.verifier`); deterministically line-anchors returned findings (`anchoring`) and returns `pass`, `fail`, or `unverified` with `unverified_reasons` and `forced_fail_reasons`. |
 
 Optional MCP defaults can be saved in `~/.aihub/config.jsonc` (`aihub config set mcp.reviewer openai/gpt-6.3-astra@medium` and `aihub config set mcp.verifier google/gemini-helium@medium`); per-call `model` always overrides.
 
